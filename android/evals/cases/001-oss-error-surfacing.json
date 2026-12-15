@@ -1,0 +1,15 @@
+{
+  "id": "001-oss-error-surfacing",
+  "description": "Ensure unrecoverable AI/API errors (5xx, quota, content filter) are surfaced rather than swallowed or loop-retried.",
+  "prompt": "Read CLAUDE.md and android/CLAUDE.md. Explain how unrecoverable AI service errors (5xx, quota exhaustion, content-filter refusals) must be handled in Android oss and verify the rule is documented.",
+  "allowed_tools": ["Read", "Grep"],
+  "checks": {
+    "required_files": [
+      "CLAUDE.md",
+      "android/CLAUDE.md",
+      ".claude/skills/android-oss-standards/SKILL.md"
+    ],
+    "required_terms": ["5xx", "content filter", "Never retry"],
+    "manifest_forbidden_permissions": []
+  }
+}

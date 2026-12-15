@@ -1,0 +1,64 @@
+name: Android Maintain Loop
+
+on:
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+
+jobs:
+  monitor-ci-bands:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch recent android-ci.yml failure rates and check control bands
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY' > /tmp/ci_series.json
+          import json, os, subprocess
+          out = subprocess.check_output(
+              ["gh", "run", "list", "--workflow", "android-ci.yml", "--limit", "30", "--json", "conclusion,status"],
+              text=True,
+          )
+          runs = [r for r in json.loads(out) if r.get("status") == "completed"]
+          runs.reverse()
+          values = [0.0 if r.get("conclusion") == "success" else 1.0 for r in runs]
+          print(json.dumps({"metric": "android_ci_test_failure_rate", "values": values}))
+          PY
+          DATE_STR="$(date -u +%Y-%m-%d)"
+          INTENT_PATH="android/intent/${DATE_STR}-ci-anomaly/intent.md"
+          python3 android/maintain/detect_breach.py \
+            --input /tmp/ci_series.json \
+            --emit-intent "$INTENT_PATH" > /tmp/verdict.json
+          cat /tmp/verdict.json
+          echo "tier=$(jq -r '.tier' /tmp/verdict.json)" >> "$GITHUB_OUTPUT"
+          echo "intent_path=$INTENT_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Diagnose 2sigma or 3sigma breach (read-only)
+        if: (steps.check.outputs.tier == '2sigma' || steps.check.outputs.tier == '3sigma') && env.ANTHROPIC_API_KEY != ''
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          npm install -g @anthropic-ai/claude-code
+          claude -p "Read /tmp/verdict.json and recent git commits under android/. Write a concise diagnosis to append to ${{ steps.check.outputs.intent_path }} without modifying source code." \
+            --allowedTools "Read,Grep,Bash(git log*)" >> "${{ steps.check.outputs.intent_path }}" || true
+
+      - name: Open triage PR on 3sigma breach
+        if: steps.check.outputs.tier == '3sigma'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          commit-message: "maintain(android): record 3sigma CI control-band breach intent"
+          branch: "maintain/android-ci-breach"
+          title: "Maintain: investigate Android CI 3sigma control-band breach"
+          body: |
+            Automated Stage 6 control-band monitor detected a 3sigma breach in `android-ci.yml`.
+            Review the generated `intent.md` to approve entering Stage 2 (`spec.md`).
+          add-paths: |
+            ${{ steps.check.outputs.intent_path }}

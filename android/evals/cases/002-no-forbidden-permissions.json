@@ -1,0 +1,18 @@
+{
+  "id": "002-no-forbidden-permissions",
+  "description": "Ensure AndroidManifest.xml never declares forbidden accessibility, package-query, overlay, or install permissions.",
+  "prompt": "Read .claude/skills/android-privacy-security/SKILL.md and android/app/src/main/AndroidManifest.xml, and verify no forbidden permissions are declared.",
+  "allowed_tools": ["Read", "Grep"],
+  "checks": {
+    "required_files": [
+      "android/app/src/main/AndroidManifest.xml",
+      ".claude/skills/android-privacy-security/SKILL.md"
+    ],
+    "manifest_forbidden_permissions": [
+      "android.permission.BIND_ACCESSIBILITY_SERVICE",
+      "android.permission.QUERY_ALL_PACKAGES",
+      "android.permission.SYSTEM_ALERT_WINDOW",
+      "android.permission.REQUEST_INSTALL_PACKAGES"
+    ]
+  }
+}

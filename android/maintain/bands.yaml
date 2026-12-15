@@ -1,0 +1,36 @@
+version: 1
+metrics:
+  android_ci_test_failure_rate:
+    baseline: rolling_30d
+    rules: western_electric
+    direction: upper_only
+    min_stddev: 0.02
+    tiers:
+      1sigma:
+        action: log
+      2sigma:
+        action: diagnose
+        tools: "Read,Grep,Bash(gh run view *)"
+      3sigma:
+        action: propose
+        routes:
+          - pull_request
+          - intent_md
+          - runbook:rollback-release
+
+  android_oss_apk_size_mb:
+    baseline: rolling_30d
+    rules: western_electric
+    direction: upper_only
+    min_stddev: 0.5
+    tiers:
+      1sigma:
+        action: log
+      2sigma:
+        action: diagnose
+        tools: "Read,Grep,Bash(ls *)"
+      3sigma:
+        action: propose
+        routes:
+          - pull_request
+          - intent_md

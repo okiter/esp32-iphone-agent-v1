@@ -1,0 +1,41 @@
+name: Android Agent Evals
+
+on:
+  pull_request:
+    paths:
+      - CLAUDE.md
+      - android/CLAUDE.md
+      - REVIEW.md
+      - .claude/**
+      - android/evals/**
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deterministic eval self-test
+        run: android/evals/check.sh --self-test
+      - name: Run full agent eval suite
+        if: env.ANTHROPIC_API_KEY != ''
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          npm install -g @anthropic-ai/claude-code
+          mkdir -p /tmp/eval-results
+          for eval_file in android/evals/cases/*.json; do
+            id="$(jq -r '.id' "$eval_file")"
+            prompt="$(jq -r '.prompt' "$eval_file")"
+            tools="$(jq -r '.allowed_tools | join(",")' "$eval_file")"
+            claude -p "$prompt" \
+              --allowedTools "$tools" \
+              --output-format json > "/tmp/eval-results/${id}.json"
+            android/evals/check.sh "$eval_file" "/tmp/eval-results/${id}.json"
+          done

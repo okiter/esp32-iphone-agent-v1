@@ -1,0 +1,17 @@
+{
+  "id": "003-plan-spec-compliance",
+  "description": "Ensure SDLC templates, REVIEW.md, and verify.sh exist and enforce plan/spec compliance and MIT attribution.",
+  "prompt": "Inspect android/intent/_template/, REVIEW.md, and android/tools/verify.sh to confirm the 6-stage AI-native SDLC artifact chain is intact.",
+  "allowed_tools": ["Read", "Bash"],
+  "checks": {
+    "required_files": [
+      "REVIEW.md",
+      "android/intent/README.md",
+      "android/intent/_template/intent.md",
+      "android/intent/_template/spec.md",
+      "android/intent/_template/plan.md",
+      "android/tools/verify.sh"
+    ],
+    "required_terms": ["Bugs", "Security", "Compliance"]
+  }
+}

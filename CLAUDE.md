@@ -26,3 +26,9 @@ See NOTICE for details.
 When a failure can't be handled in code (an AI service's 5xx, its content filter, an outage, a used-up quota),
 surface it: pause or stop the run and tell the user the likely cause and what to do next, in their language.
 Never retry it in a loop, swallow it, or report it as something else (a content-filter refusal is not "busy").
+
+## Android Secondary Development (AI-Native SDLC)
+
+- For work under `android/`, read [android/CLAUDE.md](android/CLAUDE.md) first and use `android/tools/verify.sh` as the single verification command.
+- Lifecycle artifacts (`intent.md`, `spec.md`, `plan.md`) live in [android/intent/](android/intent/README.md).
+- PR review standards live in [REVIEW.md](REVIEW.md); SDLC skills, commands, hooks, and subagents live in `.claude/`.
