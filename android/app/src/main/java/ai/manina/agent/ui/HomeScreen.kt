@@ -3,26 +3,19 @@
 package ai.manina.agent.ui
 
 import ai.manina.agent.R
-import ai.manina.agent.data.IntentArchive
-import ai.manina.agent.data.IntentStore
 import ai.manina.agent.data.SavedIntent
+import ai.manina.agent.preset.PresetIntent
+import ai.manina.agent.preset.PresetRenderer
+import ai.manina.agent.preset.RenderedPreset
 import ai.manina.agent.run.Instruction
 import ai.manina.agent.run.RunState
-import ai.manina.agent.record.DemoRecorder
-import ai.manina.agent.record.RecordPhase
 import ai.manina.agent.service.TaskBus
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,45 +26,35 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.IosShare
-import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Mouse
-import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -86,6 +69,8 @@ class HomeActions(
     val report: (ReportTarget) -> Unit,
     /** ▶ on a saved intent: its instruction and checklist, its steps, the run linked to it. */
     val startIntent: (SavedIntent) -> Unit,
+    /** Launch a validated parameterized fixed business intent directly. */
+    val startPreset: (RenderedPreset, Boolean) -> Unit = { _, _ -> },
     val answer: (String) -> Unit = {},
     val steer: (String) -> Unit = {},
     val pause: () -> Unit = {},
@@ -124,58 +109,37 @@ fun needsAiConsent(vm: AppViewModel): Boolean {
 @Composable
 fun HomeScreen(vm: AppViewModel, run: RunState?, instruction: Instruction, instructionText: String, a: HomeActions) {
     val running = run?.status == "running"
-    var editing by remember { mutableStateOf(false) }
-    var naming by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     val name = vm.agentName ?: stringResource(R.string.agent_name)
     val block = blocker(vm)
     val last = if (run == null) vm.runs.firstOrNull() else null
-    val rec by DemoRecorder.state.collectAsState()
-    var recordSheet by remember { mutableStateOf(false) }
-    LaunchedEffect(rec.draftRun) { rec.draftRun?.let { DemoRecorder.consumeDraft(); vm.reloadRuns(); vm.push(Route.Review(it)) } }
     Column(Modifier.fillMaxSize().background(p.grouped)) {
         TitleBar(name) {
             IconButton(onClick = { renaming = true }) {
                 Icon(Icons.Filled.Edit, stringResource(R.string.rename_agent_a11y, name), tint = p.muted, modifier = Modifier.size(18.dp))
             }
-            if (!vm.demo) RecordButton(rec.phase == RecordPhase.Recording || rec.phase == RecordPhase.Countdown, enabled = !rec.busy) { vm.reloadRuns(); recordSheet = true }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            Hero(vm, run, block, editing, instruction, name)
+            Hero(vm, run, block, instruction, name)
             DemoBanner(vm)
             if (vm.miuiPopupsOff && vm.boardAddress != null && !running) MiuiPopupsHint()
             vm.notice?.let { Notice(it, vm.noticeOk) }
-            if (rec.busy || rec.error != null) {
-                val app = vm.getApplication<ai.manina.agent.App>()
-                RecordingPanel(rec, retry = { DemoRecorder.retry(app) }, discard = { DemoRecorder.discard(app) }, dismiss = DemoRecorder::dismissError)
-            }
             if (running && run!!.help.isNotEmpty()) HelpPanel(run, run.steps.count { it.n > 0 }, a.answer)
             if (run != null) LiveSection(vm, run, running, instruction, instructionText, a)
             else if (last != null) LastRunSection(vm, last, a)
-            TaskSection(vm, running, onFocus = { editing = it }, onSave = { naming = true })
-            if (!vm.demo) IntentSection(vm, enabled = block == null && !running && !rec.busy, run = a.startIntent)
+            PresetIntentSection(vm)
             Spacer(Modifier.heightIn(min = Space.l))
         }
-        if (rec.phase == RecordPhase.Countdown || rec.phase == RecordPhase.Recording) RecordingControls(rec, a.stopRecording, a.cancelRecording)
-        else BottomBar {
-            when {
-                running -> Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+        if (running || block != null) {
+            BottomBar {
+                if (running) Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                     if (instruction.kind.isEmpty()) TintedButton(
                         stringResource(if (run!!.paused) R.string.resume else R.string.pause),
                         if (run.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, a.pause, modifier = Modifier.weight(1f),
                     )
                     BigButton(stringResource(R.string.stop), Icons.Filled.Stop, a.stop, tint = p.stop, modifier = Modifier.weight(1f))
-                }
-                else -> {
-                    val ready = vm.goal.isNotBlank() && block == null && !rec.busy
-                    val guideOnly = vm.boardAddress == null && vm.credentials != null && vm.disclosureAccepted
-                    Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                        BigButton(stringResource(R.string.start), Icons.Filled.PlayArrow, { a.start(vm.goal.trim(), "", false) },
-                            enabled = ready, modifier = Modifier.weight(1f))
-                        if (vm.boardAddress == null && !vm.demo) TintedButton(stringResource(R.string.without_board), Icons.Filled.PanTool,
-                            { a.start(vm.goal.trim(), "", true) }, enabled = guideOnly && vm.goal.isNotBlank(), modifier = Modifier.weight(1f))
-                    }
-                    if (block != null) Row(
+                } else if (block != null) {
+                    Row(
                         Modifier.clickable(onClick = block.fix).padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs),
                     ) {
@@ -186,20 +150,14 @@ fun HomeScreen(vm: AppViewModel, run: RunState?, instruction: Instruction, instr
             }
         }
     }
-    if (recordSheet) RecordSheet(vm, rec, running, record = a.record, saveRun = { vm.push(Route.Review(it, save = true)) }) { recordSheet = false }
     if (renaming) RenameAgentDialog(name, onSave = { renaming = false; vm.renameAgent(it) }, onCancel = { renaming = false })
-    if (naming) SaveIntentDialog(onSave = { name ->
-        naming = false
-        vm.saveIntent(SavedIntent(name = name.ifBlank { vm.goal.take(30) }, prompt = vm.goal.trim()))
-    }, onCancel = { naming = false })
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Hero(vm: AppViewModel, run: RunState?, block: Blocker?, editing: Boolean, instruction: Instruction, name: String) {
+private fun Hero(vm: AppViewModel, run: RunState?, block: Blocker?, instruction: Instruction, name: String) {
     val running = run?.status == "running"
     val mood = when {
-        editing -> Mood.Listening
         running && run!!.steps.isEmpty() -> Mood.Thinking
         running -> Mood.Acting
         run != null && outcome(run.status) == Outcome.Done -> Mood.Success
@@ -223,8 +181,11 @@ private fun Hero(vm: AppViewModel, run: RunState?, block: Blocker?, editing: Boo
         verticalArrangement = Arrangement.spacedBy(Space.m)) {
         UpdateBanners(vm, busy = running)
         AgentFace(mood, Modifier.size(width = 128.dp, height = 143.dp))
-        Text(if (greeting != null) stringResource(greeting) else stringResource(R.string.greet_hello_named, name), style = Type.subheadline, color = p.muted, textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = Space.xl))
+        Text(
+            if (greeting != null) stringResource(greeting) else stringResource(R.string.preset_home_hint),
+            style = Type.subheadline, color = p.muted, textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = Space.xl),
+        )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(Space.s), modifier = Modifier.padding(horizontal = Space.l)) {
             // iOS StatusChips order: Board, Screen Recording, (Mouse,) Pointer, Model. Android reads the board's input only
@@ -302,8 +263,6 @@ private fun LiveSection(vm: AppViewModel, run: RunState, running: Boolean, instr
             }
             Box(Modifier.width(120.dp)) { BigButton(stringResource(R.string.next), Icons.Filled.SkipNext, a.next) }
         }
-        if (running && instruction.kind.isEmpty() && run.help.isEmpty()) SteerRow(a.steer)
-        if (!running) ContinueRow(run.goal) { a.continueRun(run.id, it) }
     }
     if (run.status == "done" && run.answer.isNotEmpty()) ResultCard(run.answer)
 }
@@ -329,97 +288,38 @@ private fun LastRunSection(vm: AppViewModel, run: ai.manina.agent.data.SavedRun,
                 Text(relativeTime(run.startedAt), style = Type.caption, color = p.muted)
             }
         }
-        if (!run.imported) ContinueRow(run.goal) { a.continueRun(run.id, it) }
     }
     if (run.status == "done" && run.answer.isNotEmpty()) ResultCard(run.answer)
 }
 
 @Composable
-private fun TaskSection(vm: AppViewModel, running: Boolean, onFocus: (Boolean) -> Unit, onSave: () -> Unit) {
-    var menu by remember { mutableStateOf(false) }
+private fun PresetIntentSection(vm: AppViewModel) {
     val zh = Locale.getDefault().language == "zh"
-    Section(stringResource(R.string.task), trailing = {
-        Box {
-            Row(Modifier.clickable { menu = true }.padding(horizontal = Space.xs, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                Icon(Icons.Filled.AutoAwesome, null, tint = p.accent, modifier = Modifier.size(14.dp))
-                Text(stringResource(R.string.examples), style = Type.footnote, color = p.accent)
-            }
-            DropdownMenu(menu, { menu = false }) {
-                (if (zh) IntentStore.EXAMPLES_ZH else IntentStore.EXAMPLES_EN).forEach { (name, prompt) ->
-                    DropdownMenuItem({ Text(name) }, onClick = { vm.goal = prompt; menu = false })
+    Section(stringResource(R.string.preset_section_title), footer = stringResource(R.string.preset_section_footer)) {
+        vm.presets.forEachIndexed { idx, preset ->
+            val saved = vm.loadPresetParams(preset)
+            val preview = presetPreview(preset, saved, zh)
+            ListRow(onClick = { vm.push(Route.Preset(preset.id)) }, first = idx == 0) {
+                SettingsIcon(intentIcon(preset.icon), intentTint(preset.color))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(preset.name(zh), style = Type.body, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(preview.ifBlank { preset.summary(zh) }, style = Type.caption, color = p.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = p.tertiary)
             }
-        }
-    }) {
-        Box(Modifier.fillMaxWidth().heightIn(min = 88.dp).padding(horizontal = Space.l, vertical = 11.dp)) {
-            if (vm.goal.isEmpty()) Text(stringResource(R.string.task_hint), style = Type.body, color = p.tertiary)
-            BasicTextField(vm.goal, { vm.goal = it }, enabled = !running, textStyle = Type.body.copy(color = p.ink),
-                cursorBrush = SolidColor(p.accent), modifier = Modifier.fillMaxWidth().onFocusChanged { onFocus(it.isFocused) })
-        }
-        if (vm.goal.isNotBlank() && !running && !vm.demo) ListRow(onSave) {
-            Icon(Icons.Filled.BookmarkBorder, null, tint = p.accent, modifier = Modifier.size(20.dp))
-            Text(stringResource(R.string.save_as_intent), style = Type.body, color = p.accent)
         }
     }
 }
 
-/** Phone-number-like runs (7+ digits) keep their first 3 and last 2 digits in list subtitles (iOS IntentStore.maskingNumbers). */
-fun maskingNumbers(text: String): String = Regex("""\+?\d[\d \-]{5,}\d""").replace(text) { m ->
-    val digits = m.value.filter { it.isDigit() }
-    if (digits.length < 7) m.value
-    else (if (m.value.startsWith("+")) "+" else "") + digits.take(3) + "•".repeat(digits.length - 5) + digits.takeLast(2)
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun IntentSection(vm: AppViewModel, enabled: Boolean, run: (SavedIntent) -> Unit) {
-    var menuFor by remember { mutableStateOf<String?>(null) }
-    var more by remember { mutableStateOf(false) }
-    var exporting by remember { mutableStateOf(false) }
-    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.importIntents(uri) }
-    Section(stringResource(R.string.my_intents), footer = stringResource(R.string.intents_footer), trailing = {
-        Box {
-            IconButton(onClick = { more = true }, modifier = Modifier.size(28.dp)) {
-                Icon(Icons.Filled.MoreHoriz, stringResource(R.string.ri_import_export_intents), tint = p.accent, modifier = Modifier.size(20.dp))
-            }
-            DropdownMenu(more, { more = false }, containerColor = p.surface) {
-                MenuItem(stringResource(R.string.ri_import), Icons.Filled.Download) {
-                    more = false
-                    importer.launch(arrayOf("application/json", "application/octet-stream", IntentArchive.MIME))
-                }
-                MenuItem(stringResource(R.string.ri_export_all), Icons.Filled.IosShare, enabled = vm.intents.isNotEmpty()) { more = false; exporting = true }
-            }
-        }
-    }) {
-        vm.intents.forEachIndexed { i, item ->
-            SwipeDelete({ vm.deleteIntent(item.id) }) {
-                Box {
-                    Column(Modifier.combinedClickable(onLongClick = { menuFor = item.id }) { vm.push(Route.Intent(item.id)) }) {
-                        ListRow(first = i == 0) {
-                            SettingsIcon(intentIcon(item.icon), intentTint(item.color))
-                            Column(Modifier.weight(1f)) {
-                                Text(item.name, style = Type.body, color = p.ink, maxLines = 1)
-                                Text(maskingNumbers(item.prompt), style = Type.caption, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            IconButton(onClick = { if (enabled) run(item) }, modifier = Modifier.size(36.dp).alpha(if (enabled) 1f else 0.35f)) {
-                                Icon(Icons.Filled.PlayCircle, stringResource(R.string.run_intent, item.name), tint = p.accent, modifier = Modifier.size(30.dp))
-                            }
-                        }
-                    }
-                    DropdownMenu(menuFor == item.id, { menuFor = null }, containerColor = p.surface) {
-                        MenuItem(stringResource(R.string.edit_as_task), Icons.Filled.Edit) { vm.goal = item.prompt; menuFor = null }
-                        MenuItem(stringResource(R.string.delete), Icons.Filled.Delete, destructive = true) { vm.deleteIntent(item.id); menuFor = null }
-                    }
-                }
-            }
-        }
-        if (vm.intents.isEmpty()) ListRow(first = true) {
-            Icon(Icons.Filled.RadioButtonChecked, null, tint = p.muted, modifier = Modifier.size(20.dp))
-            Text(stringResource(R.string.intents_empty), style = Type.body, color = p.muted)
-        }
+private fun presetPreview(preset: PresetIntent, saved: Map<String, String>, zh: Boolean): String {
+    val kw = saved["keyword"]?.trim().orEmpty()
+    val cnt = saved["comment_count"]?.trim().orEmpty()
+    val lines = saved["comments"]?.let { PresetRenderer.validLines(it).size } ?: 0
+    return if (preset.id == ai.manina.agent.preset.PresetRegistry.XHS_SEARCH_COMMENT_ID && kw.isNotEmpty()) {
+        if (zh) "关键词：$kw · 目标：${cnt}条 · 话术：${lines}条" else "Keyword: $kw · Target: $cnt · $lines templates"
+    } else {
+        preset.summary(zh)
     }
-    if (exporting) IntentExportSheet(vm, vm.intents) { exporting = false }
 }
 
 /** The Now / Last run header's ellipsis (iOS "Last run options": Delete run), plus Android's Report. */

@@ -76,6 +76,9 @@ class TaskService : Service() {
         const val EXTRA_STEPS = "steps"
         const val EXTRA_INTENT = "intent"
         const val EXTRA_PREVIOUS = "previous"
+        const val EXTRA_MAX_STEPS = "max_steps"
+        const val EXTRA_PACE = "pace"
+        const val EXTRA_START_HOME = "start_home"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         const val ACTION_STOP = "ai.manina.agent.STOP"
@@ -85,10 +88,22 @@ class TaskService : Service() {
         const val ACTION_ANSWER = "ai.manina.agent.ANSWER"
         const val EXTRA_ANSWER = "answer"
 
-        fun start(context: Context, goal: String, steps: String, noBoard: Boolean, resultCode: Int, data: Intent, intent: String? = null,
-                  previous: String? = null) {
+        fun start(
+            context: Context,
+            goal: String,
+            steps: String,
+            noBoard: Boolean,
+            resultCode: Int,
+            data: Intent,
+            intent: String? = null,
+            previous: String? = null,
+            maxSteps: Int = RunLoop.DEFAULT_MAX_STEPS,
+            pace: String? = null,
+            startHome: Boolean = true,
+        ) {
             val i = Intent(context, TaskService::class.java).putExtra(EXTRA_GOAL, goal).putExtra(EXTRA_NO_BOARD, noBoard)
                 .putExtra(EXTRA_STEPS, steps).putExtra(EXTRA_INTENT, intent).putExtra(EXTRA_PREVIOUS, previous)
+                .putExtra(EXTRA_MAX_STEPS, maxSteps).putExtra(EXTRA_PACE, pace).putExtra(EXTRA_START_HOME, startHome)
                 .putExtra(EXTRA_RESULT_CODE, resultCode).putExtra(EXTRA_RESULT_DATA, data)
             if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i) else context.startService(i)
         }
@@ -107,6 +122,9 @@ class TaskService : Service() {
     private var intentId: String? = null
     /** The run this one continues (FollowUp). */
     private var previous: String? = null
+    private var maxSteps = RunLoop.DEFAULT_MAX_STEPS
+    private var pace: String? = null
+    private var startHome = true
     private var startedAt = 0L
     /** Why the run was cancelled from outside the loop: board, capture (else the person's Stop). */
     @Volatile private var cause = ""
@@ -187,6 +205,9 @@ class TaskService : Service() {
         steps = intent.getStringExtra(EXTRA_STEPS).orEmpty()
         intentId = intent.getStringExtra(EXTRA_INTENT)
         previous = intent.getStringExtra(EXTRA_PREVIOUS)
+        maxSteps = intent.getIntExtra(EXTRA_MAX_STEPS, RunLoop.DEFAULT_MAX_STEPS).coerceAtLeast(1)
+        pace = intent.getStringExtra(EXTRA_PACE)
+        startHome = intent.getBooleanExtra(EXTRA_START_HOME, true)
         startedAt = System.currentTimeMillis()
         channels()
         val n = notification(getString(R.string.notif_running), goal)
@@ -210,22 +231,33 @@ class TaskService : Service() {
         var final: RunState? = null
         var video: kotlinx.coroutines.Job? = null
         TaskBus.shots.clear()
+        var runId = ""
         try {
             if (capture == null) throw IllegalStateException("screen capture wasn't allowed")
             capture.onStop = { cause = "capture"; job?.cancel() }
             capture.start()
-            phone = if (noBoard) guidePhone(capture) else boardPhone(app, board, capture)
+            phone = if (noBoard) guidePhone(capture) else boardPhone(app, board, capture, gentleSwipe = !pace.isNullOrBlank())
             val nm = getSystemService(NotificationManager::class.java)
             health = HealthWatch(this, app.settings.unattended, notify = { text, urgent -> nm?.notify(RunNotices.ID_HEALTH, RunNotices.health(this, text, urgent)) },
                 clear = { RunNotices.cancel(this, RunNotices.ID_HEALTH) })
-            var runId = ""
             TaskBus.paused.value = false
             while (TaskBus.steer.tryReceive().isSuccess) Unit
             val context = ai.manina.agent.data.FollowUp.context(ai.manina.agent.data.FollowUp.chain(previous, app.runs::get))
             val intent = intentId?.let { id -> app.intents.list().firstOrNull { it.id == id } }
             val cached = AfterRun.cachedPlan(app, AfterRun.owner(intent, goal), steps)
             val lookers = ai.manina.agent.model.lookers(app) // RECORD runs: own model only
-            val loop = RunLoop(ai.manina.agent.model.brainFor(app, ::jevNotice), phone, goal, steps, update = { TaskBus.run.value = it; ai.manina.agent.entry.AgentWidget.update(this) }, trace = { n, s ->
+            val pacer = ai.manina.agent.preset.PaceProfile.fromRaw(pace)?.let { ai.manina.agent.run.HumanPacer(it) }
+            var savedSnapshot = ""
+            val loop = RunLoop(ai.manina.agent.model.brainFor(app, ::jevNotice), phone, goal, steps, maxSteps = maxSteps,
+                update = { s ->
+                    TaskBus.run.value = s
+                    ai.manina.agent.entry.AgentWidget.update(this)
+                    val snap = "${s.steps.size}:${s.status}:${s.help}"
+                    if (snap != savedSnapshot) {
+                        savedSnapshot = snap
+                        runCatching { app.runs.save(s, startedAt, noBoard, intentId, previous) }
+                    }
+                }, trace = { n, s ->
                 TaskBus.shots[n] = s.jpeg
                 app.runs.frame(runId, n, s.jpeg)
                 tracer.frame(n, s.jpeg)
@@ -234,8 +266,8 @@ class TaskService : Service() {
                 notes = ai.manina.agent.files.RunMemory(app.memory, goal + "\n" + context),
                 cachedPlan = cached, recorded = AfterRun.replaySteps(app, intent),
                 until = intent?.until, maxLoops = intent?.maxLoops ?: ai.manina.agent.run.ScriptRun.DEFAULT_LOOPS, judge = lookers?.planner,
-                copy = ::copyText, lookAhead = app.settings.lookAhead,
-                reader = lookers?.reader, auditor = lookers?.planner)
+                copy = ::copyText, lookAhead = app.settings.lookAhead && pacer == null,
+                reader = lookers?.reader, auditor = lookers?.planner, pacer = pacer, startHome = startHome)
             this.loop = loop
             runId = loop.state.id
             TaskBus.run.value = loop.state
@@ -245,7 +277,8 @@ class TaskService : Service() {
             final = loop.run()
         } catch (e: Exception) {
             if (e !is CancellationException) Log.w(TAG, "task failed", e)
-            val s = TaskBus.run.value?.takeIf { it.status == "running" } ?: RunState(java.util.UUID.randomUUID().toString(), goal)
+            val s = this.loop?.state ?: TaskBus.run.value
+                ?: RunState(runId.ifEmpty { java.util.UUID.randomUUID().toString() }, goal)
             final = if (e is CancellationException) s.copy(status = "stopped", message = "stopped")
             else s.copy(status = "error", message = e.message ?: e.toString())
         } finally {
@@ -292,7 +325,7 @@ class TaskService : Service() {
         "${folder.name}/README.md"
     }.getOrNull()
 
-    private suspend fun boardPhone(app: App, board: BoardLink, capture: ScreenCapture): Phone {
+    private suspend fun boardPhone(app: App, board: BoardLink, capture: ScreenCapture, gentleSwipe: Boolean = false): Phone {
         Boards.sim?.let { return BoardPhone(this, it, capture) } // instrumentation tests only (board/Board.kt)
         val address = app.store.get("board") ?: throw IllegalStateException(getString(R.string.err_no_board))
         val device = BoardPicker.device(this, address) ?: throw IllegalStateException(getString(R.string.err_no_board))
@@ -303,7 +336,7 @@ class TaskService : Service() {
                 board, app.mouseCalibration() ?: throw IllegalStateException(getString(R.string.need_calibration)),
                 frame = { capture.freshFrame() }, arrowScale = resources.displayMetrics.densityDpi / 480f,
             )
-            else -> AbsPointer(board)
+            else -> AbsPointer(board, if (gentleSwipe) ai.manina.agent.board.HidCommands.GENTLE_SWIPE_STEP else ai.manina.agent.board.HidCommands.SWIPE_STEP)
         }
         Log.i(TAG, "pointer mode: ${pointer.name}")
         return BoardPhone(this, BleBoard(this, board, pointer), capture)

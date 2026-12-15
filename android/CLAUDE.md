@@ -9,6 +9,7 @@ Secondary-development memory for `android/` under the AI-Native SDLC Playbook (`
 - Verify with lint: `android/tools/verify.sh --lint` (requires online-cached `androidTest` deps once)
 - Full SDLC check: `android/tools/verify.sh --all` (adds hooks test, `android/maintain` unit tests, evals self-test)
 - Build / unit tests directly (JDK 17–24 required): `cd android && ./gradlew assembleOssDebug testOssDebugUnitTest`
+- Build, install & launch on device (USB/Wireless ADB): `android/tools/deploy.sh` (supports `--connect <ip:port>`, `--pair <ip:port>`, `-s <serial>`, `--no-build`)
 - Emulator SimBoard suite: `ANDROID_SERIAL=emulator-5580 android/tools/simtest.sh oss`
 
 ## Conventions

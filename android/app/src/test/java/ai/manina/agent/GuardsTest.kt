@@ -29,6 +29,9 @@ class GuardsTest {
 
     @Test fun rateLimitOnlyWhenNew() {
         assertEquals("操作过于频繁，请稍后再试", RateLimit.shown(listOf("首页", "操作过于频繁，请稍后再试"), listOf("首页")))
+        assertEquals("请完成安全验证后继续", RateLimit.shown(listOf("笔记", "请完成安全验证后继续"), listOf("笔记")))
+        assertEquals("评论受限，请稍后再试", RateLimit.shown(listOf("评论受限，请稍后再试"), emptyList()))
+        assertEquals("账号已被禁言", RateLimit.shown(listOf("账号已被禁言"), emptyList()))
         assertNull(RateLimit.shown(listOf("操作过于频繁"), listOf("操作过于频繁"))) // was already there before the move
         assertEquals("Too Many Requests", RateLimit.shown(listOf("Too Many Requests"), emptyList()))
         assertNull(RateLimit.shown(listOf("设置", "蓝牙"), emptyList()))

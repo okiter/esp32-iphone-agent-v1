@@ -1,0 +1,50 @@
+# Spec: 固定业务意图与动态参数注入体系（含「小红书搜索留痕」）
+
+- Intent: android/intent/2026-12-15-fixed-parameterized-intents/intent.md
+- Skills applied: android-design-spec, android-oss-standards, android-privacy-security
+- Status: approved
+- Reviewed by: Randy
+
+## Requirements
+
+1. **全局移除自由任务输入**：
+   - 首页移除 `TaskSection`（自由输入框 + 示例下拉 + 存为意图）、`RecordButton` / `RecordSheet`、旧版自由 `IntentSection`、`SaveIntentDialog`、`SteerRow`、`ContinueRow` 及空闲态自由启动按钮，替换为固定业务意图列表 `PresetIntentSection`。
+   - 外部快捷弹窗 `QuickAskDialog` 移除文本输入框，改为纯固定业务意图选择器；`MainActivity` 外部入口（`EntryRequest.Run` / `Continue` / `Retry`）不再直接执行任意自由 `goal` 文本（保留 `BuildConfig.DEBUG` 的 `harnessGoal` 供本地 CLI harness 调试）。
+   - 回放页 `ReviewScreen` 移除 `ContinueLine`、`Optimize`、`Save as Intent` 与步骤卡片自由重跑 `rerun`，提供跳回对应业务意图参数页重新配置运行的入口。
+2. **数据驱动固定业务意图引擎（`ai.manina.agent.preset`）**：
+   - 支持 `TEXT`、`INT`（含 `min..max`）、`MULTILINE_LIST`、`CHOICE` 四种参数类型，支持 `JSONObject` 序列化/反序列化以扩展内置或 JSON/远程配置模板。
+   - 参数校验与渲染：`PresetRenderer` 校验全部参数并替换 `{{key}}` 及派生变量（`{{<list>_bulleted}}`、`{{<list>_count}}`、`{{pace_label}}`、`{{pace_behavior}}`），首行输出清晰业务摘要，按数量参数动态计算 `maxSteps = maxOf(maxStepsBase, 25 + count * maxStepsPerUnit)`。
+   - 参数持久化：`PresetParamStore` 基于 `KeyValues` 按 `preset.id` 记忆上次参数，支持一键重置默认。
+3. **「小红书搜索留痕」（`xhs_search_comment`）**：
+   - 参数：`keyword`（搜索关键字）、`comment_count`（1–50，默认 5）、`comments`（多行评论话术，每行一条，默认 3 条）、`pace`（`human_slow` 慢速拟人 / `standard` 标准拟人）。
+   - 执行逻辑：`stepsTemplate` 留空以保留 `RunLoop` 动态 Replan 能力；指令显式包含开屏广告关闭、搜索关键字、跳过广告/直播/商品卡片、已评笔记去重、拟人阅读停留、轮换话术单次发送、自动 `SWIPE_UP` 翻页、达标 `DONE`、遇登录/验证码/频控立即 `HANDBACK`。
+4. **拟人化节拍与风控扩展**：
+   - `HumanPacer` 在步间产生 `[minSettleMs, maxSettleMs]` 随机等待，在 `open` 与 `type` 后叠加额外停顿，并在 `TaskService` 中对拟人模式自动关闭高速抢跑 `lookAhead`。
+   - `RateLimit.PHRASES` 补充中文社媒验证码与评论受限词（`验证码`、`安全验证`、`滑块验证`、`拼图验证`、`请完成验证`、`评论失败`、`评论受限`、`已被限制`、`禁言`）。
+
+## UX & Technical Design
+
+- 界面风格严格沿用 `Theme.kt` 与 `Kit.kt`（`Section`、`ListRow`、`TitleBar`、`BigButton`、`TintedButton`、`BottomBar`），兼容浅色/深色主题与 `minSdk 23`。
+- `PresetIntentScreen` 不提供任何修改 `promptTemplate` 的入口，仅展示只读模板说明、动态参数表单、该意图最近运行记录以及底部直达启动按钮（校验通过后立即保存参数并触发录屏授权启动）。
+
+## Security, Privacy & Compliance
+
+- 无任何新增 Android 权限（`AndroidManifest.xml` 保持零改动）。
+- `SecureStore`、`MediaProjection` 每次任务授权、黑屏立即停止（不绕过 `FLAG_SECURE`）、`PayGuard`（支付/删除/不可逆确认）、`Redactor` 日志脱敏及 `AGENTS.md` MIT 归属要求全部保持不变。
+- `ReviewScreen` 仍保留 AI 输出举报、trace 导出与模糊截屏开关。
+
+## Flagged Concerns & Policy Conflicts
+
+1. **自动评论与 `prompts/android/app-rules.md` 第 6 条协调**：原规则对公开发帖/评论要求先 `HANDBACK` 确认。`xhs_search_comment` 模板显式声明用户已通过选择该固定业务意图并点击启动完成本次评论授权，因此运行中按目标条数自动发布；同时 `PayGuard` 对付款、删除、账号/密码修改等操作保持绝对拦截。
+2. **平台反爬/频控边界**：批量评论可能触发平台滑块验证或操作频繁提示。策略为**绝不尝试绕过验证码**，而是通过默认慢速拟人节奏 + 话术轮换降低机械特征，并由 `RateLimit` 检测风控词立即暂停交还人工。
+
+## Open Questions Carried Forward
+
+- 无（已通过交互原型确认）。
+
+## Acceptance Criteria
+
+- Android 首页、快捷弹窗、运行中及回放页无任何自由任务文本输入框。
+- `xhs_search_comment` 参数校验、模板渲染、`maxSteps` 计算、`PresetParamStore` 持久化与 `HumanPacer` 延迟逻辑均有单元测试覆盖。
+- `RateLimit` 新增验证码/禁言拦截词有单元测试覆盖。
+- `android/tools/verify.sh --offline` 构建 `assembleOssDebug` 成功且全部单元测试通过。

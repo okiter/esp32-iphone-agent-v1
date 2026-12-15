@@ -11,6 +11,7 @@ object RateLimit {
     val PHRASES = listOf(
         "操作频繁", "操作太频繁", "操作过于频繁", "请求过于频繁", "访问过于频繁", "频繁操作", "已达上限", "达到上限",
         "次数上限", "超出限制", "超过限制", "too many requests", "rate limit", "limit reached", "reached the limit",
+        "验证码", "安全验证", "滑块验证", "拼图验证", "请完成验证", "评论失败", "评论受限", "已被限制", "禁言",
     )
 
     /** The first line that says so, when [before] (the screen ahead of the last move) didn't say the same already. */

@@ -75,6 +75,12 @@ class RunLoop(
     /** The planner model that checks the records before the first done (RecordAudit); null: no check. */
     private val auditor: Looker? = null,
     private val ocrForRecord: Ocr? = ocr,
+    /** Human-like pacing for parameterized fixed business intents; null keeps standard SETTLE_MS / lookAhead. */
+    private val pacer: HumanPacer? = null,
+    /** Go Home before step 1; false when the caller already launched the target app from the foreground. */
+    private val startHome: Boolean = true,
+    /** Runtime memory ledger & anti-revisit guard for multi-item list-detail preset loops; auto-enabled with [pacer]. */
+    internal val listTracker: ListVisitTracker? = if (pacer != null) ListVisitTracker.forPresetGoal(goal) else null,
 ) {
     companion object {
         const val DEFAULT_MAX_STEPS = 100
@@ -160,8 +166,12 @@ class RunLoop(
         ocrRunner?.recordItem = recorder?.let { r -> r::now }
         try {
             // The task starts from Manina itself: go Home first, or the planner plans for Manina's own screen
-            // (Mi Note 2026-11-30: "在设置里搜索蓝牙" planned "tap Start"). Guide mode leaves it to the person.
-            if (phone is BoardPhone) { runCatching { phone.home() }; delay(SETTLE_MS * 2) }
+            // (Mi Note 2026-11-30: "在设置里搜索蓝牙" planned "tap Start"). Guide mode leaves it to the person;
+            // foreground-launched presets skip Home and wait for the target app to finish opening.
+            if (phone.goesHomeOnStart) {
+                if (startHome) { runCatching { phone.home() }; delay(SETTLE_MS * 2) }
+                else delay(OPEN_MS)
+            }
             var n = ScriptRun(this, recorded, until, maxLoops).run(1)
             var budget = maxSteps
             while (n != null) {
@@ -208,9 +218,11 @@ class RunLoop(
     /** The frame the next look takes when Look ahead found the screen still (LookAhead.settle), else a new one. */
     private var settled: Shot? = null
 
-    /** Between steps: SETTLE_MS, or with Look ahead until the screen is nearly still. */
+    /** Between steps: HumanPacer randomized dwell when configured, else LookAhead or SETTLE_MS. */
     internal suspend fun settle() {
-        if (lookAhead) settled = LookAhead.settle(phone) else delay(SETTLE_MS)
+        if (pacer != null) delay(pacer.delayAfter(prev))
+        else if (lookAhead) settled = LookAhead.settle(phone)
+        else delay(SETTLE_MS)
     }
 
     /** The part of a script the model does now (ScriptRun), and whether it said done. */
@@ -243,9 +255,10 @@ class RunLoop(
 
     private fun goalText(): String {
         val base = part?.let { "$it\n(This is one part of: $goal. Say done as soon as this part is done.)" } ?: goal
+        val ledger = listTracker?.promptSection().orEmpty()
         val added = state.steps.filter { it.op == STEER }.map { it.text }
-        if (added.isEmpty()) return base
-        return base + "\n\nThe user added while you worked (follow these; the last one wins where they differ):\n" +
+        if (added.isEmpty()) return base + ledger
+        return base + ledger + "\n\nThe user added while you worked (follow these; the last one wins where they differ):\n" +
             added.joinToString("\n") { "- $it" }
     }
 
@@ -325,6 +338,7 @@ class RunLoop(
             prev = a.action; action = null
             prevStep = lastStep; prevChanged = changed
             moves += a; moveChanged = changed
+            listTracker?.onAction(a, changed)
             RateLimit.shown(lines, seenLines)?.let { seenLines = lines; return appLimit(it) }
             if (noProgress.note(a, changed)) { seenLines = lines; return handBack(NoProgress.REASON) }
         }
@@ -356,7 +370,38 @@ class RunLoop(
             res = askModel(s)
             if (res.op in KEPT) return keep(n, res)
             d = decide(res, AUTO_MIN_OP_PROB)
-            why = guard(d, s)?.takeIf { round == 0 && it.startsWith(RepeatGuard.PREFIX) }?.let { RepeatGuard.insist(candidate(d, s)!!.action) }
+            val nextWhy = guard(d, s)
+            why = when {
+                round != 0 || nextWhy == null -> null
+                nextWhy.startsWith(RepeatGuard.PREFIX) -> RepeatGuard.insist(candidate(d, s)!!.action)
+                nextWhy.startsWith(ListVisitTracker.REVISIT_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.TARGET_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.SAME_NOTE_PREFIX) ->
+                    listTracker?.insist(nextWhy)
+                else -> null
+            }
+        }
+        val stillBlocked = candidate(d, s)?.let { listTracker?.guard(it) }
+        if (stillBlocked != null) {
+            if (stillBlocked.startsWith(ListVisitTracker.TARGET_PREFIX)) {
+                res = res.copy(
+                    op = "DONE",
+                    step = "done",
+                    stepText = "target comments completed",
+                    answer = "已完成 ${listTracker?.completedCount}/${listTracker?.targetCount} 条笔记评论。",
+                )
+                d = Decision("done")
+            } else if (stillBlocked.startsWith(ListVisitTracker.SAME_NOTE_PREFIX)) {
+                history += "Auto-returning via top-left '<' because this note was already commented on."
+                val bx = 0.052 * s.width
+                val by = 0.070 * s.height
+                res = res.copy(op = "TAP", stepText = "TAP 左上角 < 返回列表", point = bx to by, presentProb = 1.0)
+                d = Decision("tap", x = bx, y = by)
+            } else if (stillBlocked.startsWith(ListVisitTracker.REVISIT_PREFIX)) {
+                history += "Auto-scrolling list (SWIPE_UP) because all tapped candidates on this screen were already visited."
+                res = res.copy(op = "SWIPE_UP", stepText = "SWIPE_UP 轻滑列表加载下方未评论笔记")
+                d = Decision("swipe", direction = "up")
+            }
         }
         // Done with plan lines left (the model skipped one): asked once more per line, naming the line.
         if (d.kind == "done" && part == null && doneCheckedAt != lastStep) ai.manina.agent.act.lineLeftAfter(plan, lastStep)?.let { next ->
@@ -414,6 +459,7 @@ class RunLoop(
     /** Why [d] isn't sent as it is (Guards.kt), or null; [PingPong.STUCK]: asking the model again won't help. */
     private fun guard(d: Decision, s: Shot): String? {
         val c = candidate(d, s) ?: return null
+        listTracker?.guard(c)?.let { return it }
         if (RepeatGuard.repeated(c, moves.lastOrNull(), moveChanged)) return RepeatGuard.reason(c.action)
         if (!PingPong.repeated(moves, c, pingHeldAt)) return null
         if (PingPong.again(moves, c, pingHeldAt)) return PingPong.STUCK
@@ -552,9 +598,15 @@ class RunLoop(
                 record(Action("type", text = v)); runCatching { phone.type(v) }.isSuccess
             } else {
                 record(Action("open", app = v)); lastOpen = v
-                runCatching { phone.open(v) }.getOrDefault(false) || runCatching { phone.home() }.isSuccess.also {
-                    // Not installed under that name: go Home and let the next steps find it.
-                    if (it) { record(Action("home")) }
+                val opened = runCatching { phone.open(v) }.getOrDefault(false)
+                if (opened) true
+                else runCatching { phone.home() }.isSuccess.also {
+                    // Not installed under that name or blocked in background (MIUI): go Home and tell the model to find the icon.
+                    if (it) {
+                        record(Action("home"))
+                        history += "OPEN \"$v\" was blocked by the system or not found; you are on the Home screen now. " +
+                            "Swipe left/right across home pages or open the app drawer to find and tap the \"$v\" icon instead of calling OPEN again."
+                    }
                 }
             }
             return ok || handBack("${d.kind} \"$v\"")

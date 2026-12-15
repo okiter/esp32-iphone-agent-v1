@@ -29,6 +29,8 @@ interface Phone {
     fun isInstalled(app: String): Boolean
     /** A planner clock line ("设置闹钟 07:30"): the clock's editor with that time; false when the phone can't. */
     suspend fun setClock(line: ClockLine): Boolean = false
+    /** Go Home before step 1 so the first frame isn't Manina itself (BoardPhone = true). */
+    val goesHomeOnStart: Boolean get() = false
     /** Lets go of everything the board holds (task end, stop, failure). */
     suspend fun reset()
 }
@@ -47,6 +49,7 @@ class BoardPhone(
     private val board: Board,
     private val capture: ScreenCapture,
 ) : Phone {
+    override val goesHomeOnStart: Boolean get() = true
     private val apps: Map<String, String> by lazy { launcherApps(context) }
 
     override suspend fun shot() = capture.shot()
@@ -107,6 +110,7 @@ class GuidePhone(
     private val show: (Instruction) -> Unit,
     private val awaitNext: suspend () -> Unit,
 ) : Phone {
+    override val goesHomeOnStart: Boolean get() = true
     private val apps: Map<String, String> by lazy { launcherApps(context) }
 
     private suspend fun ask(kind: String, detail: String = "") {

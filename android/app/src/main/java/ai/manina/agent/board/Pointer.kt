@@ -18,7 +18,10 @@ interface PointerMode {
 }
 
 /** The pen: absolute X/Y in 0..32767. */
-class AbsPointer(private val board: BoardLink) : PointerMode {
+class AbsPointer(
+    private val board: BoardLink,
+    private val swipeStep: Int = HidCommands.SWIPE_STEP,
+) : PointerMode {
     override val name = "abs"
 
     override suspend fun tap(x: Double, y: Double, w: Int, h: Int, rotation: Int) {
@@ -30,7 +33,7 @@ class AbsPointer(private val board: BoardLink) : PointerMode {
         val (ax1, ay1) = Coords.toAbs(x1, y1, w, h, rotation)
         val (ax2, ay2) = Coords.toAbs(x2, y2, w, h, rotation)
         try {
-            HidCommands.swipe(ax1, ay1, ax2, ay2).forEach { board.ok(it) }
+            HidCommands.swipe(ax1, ay1, ax2, ay2, swipeStep).forEach { board.ok(it) }
         } catch (e: Exception) {
             board.send(HidCommands.RELEASE) // never leave the pen down
             throw e

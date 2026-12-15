@@ -129,7 +129,7 @@ fun StepMedia(run: SavedRun, d: DraftStep, hidden: Boolean, onReveal: () -> Unit
 class StepCardActions(
     val mark: (Boolean) -> Unit,
     val correct: () -> Unit,
-    val rerun: () -> Unit,
+    val rerun: (() -> Unit)? = null,
     val delete: () -> Unit,
     val report: () -> Unit,
     val nextUnsure: (() -> Unit)?,
@@ -187,7 +187,9 @@ fun StepCard(d: DraftStep, readOnly: Boolean, a: StepCardActions) {
                 DropdownMenu(menu, { menu = false }, containerColor = p.surface) {
                     if (!readOnly) {
                         MenuItem(stringResource(R.string.ri_correct_step), Icons.Filled.GpsFixed) { menu = false; a.correct() }
-                        MenuItem(stringResource(R.string.ri_rerun_from_here), Icons.Filled.Refresh) { menu = false; a.rerun() }
+                        a.rerun?.let { rerun ->
+                            MenuItem(stringResource(R.string.ri_rerun_from_here), Icons.Filled.Refresh) { menu = false; rerun() }
+                        }
                     }
                     MenuItem(stringResource(R.string.report), Icons.Filled.Flag) { menu = false; a.report() }
                     if (!readOnly) MenuItem(stringResource(R.string.ri_delete_step), Icons.Filled.Delete, destructive = true) { menu = false; a.delete() }

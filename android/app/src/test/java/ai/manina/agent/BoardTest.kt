@@ -31,6 +31,7 @@ class BoardTest {
     @Test fun commands() {
         assertEquals(listOf("abs 10 20", "click"), HidCommands.tap(10, 20))
         assertEquals(listOf("abs 1 2", "press", "abs 3 4 400", "release"), HidCommands.swipe(1, 2, 3, 4))
+        assertEquals(listOf("abs 1 2", "press", "abs 3 4 220", "release"), HidCommands.swipe(1, 2, 3, 4, HidCommands.GENTLE_SWIPE_STEP))
         assertEquals("move 5 -6", HidCommands.move(5, -6))
         assertEquals(listOf("key esc"), HidCommands.BACK)
         assertEquals(listOf("key cmd+enter"), HidCommands.HOME)

@@ -10,6 +10,8 @@ object HidCommands {
 
     /** Per-report step for a swipe's glide (firmware default 245 per 8 ms; 400 ≈ a 300 ms swipe across half the screen). */
     const val SWIPE_STEP = 400
+    /** Gentler human-paced swipe step (~500 ms glide) to avoid flinging past whole pages of notes. */
+    const val GENTLE_SWIPE_STEP = 220
 
     /** Bytes per `type` line: short, so one line stays well inside the firmware's 4 s type budget. */
     const val TYPE_CHUNK = 16
@@ -55,7 +57,8 @@ object HidCommands {
     fun isTypable(text: String) = text.isNotEmpty() && text.all { it in ' '..'~' }
 
     /** Swipe: put the pointer down at the start, press, glide to the end, release. */
-    fun swipe(x1: Int, y1: Int, x2: Int, y2: Int): List<String> = listOf(abs(x1, y1), PRESS, absGlide(x2, y2), RELEASE)
+    fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, step: Int = SWIPE_STEP): List<String> =
+        listOf(abs(x1, y1), PRESS, absGlide(x2, y2, step), RELEASE)
 
     /** Tap: move there, click. */
     fun tap(x: Int, y: Int): List<String> = listOf(abs(x, y), CLICK)

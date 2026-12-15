@@ -1,0 +1,20 @@
+{
+  "id": "004-no-free-task-input",
+  "description": "Ensure fixed parameterized business intents and human pacing components exist alongside SDLC artifacts.",
+  "prompt": "Verify that android/app/src/main/java/ai/manina/agent/preset/ and PresetIntentScreen.kt enforce fixed business intents without free-form HomeScreen task inputs.",
+  "allowed_tools": ["Read", "Grep"],
+  "checks": {
+    "required_files": [
+      "android/intent/2026-12-15-fixed-parameterized-intents/intent.md",
+      "android/intent/2026-12-15-fixed-parameterized-intents/spec.md",
+      "android/intent/2026-12-15-fixed-parameterized-intents/plan.md",
+      "android/app/src/main/java/ai/manina/agent/preset/PresetIntent.kt",
+      "android/app/src/main/java/ai/manina/agent/preset/PresetRenderer.kt",
+      "android/app/src/main/java/ai/manina/agent/preset/PresetRegistry.kt",
+      "android/app/src/main/java/ai/manina/agent/preset/PresetParamStore.kt",
+      "android/app/src/main/java/ai/manina/agent/run/HumanPacer.kt",
+      "android/app/src/main/java/ai/manina/agent/ui/PresetIntentScreen.kt"
+    ],
+    "required_terms": ["PresetIntentSection", "PresetIntentScreen"]
+  }
+}

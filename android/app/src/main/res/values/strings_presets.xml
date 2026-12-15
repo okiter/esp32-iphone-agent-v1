@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="preset_section_title">Business Intents</string>
+    <string name="preset_section_footer">Select a fixed business intent and inject parameters. Manual task typing is disabled.</string>
+    <string name="preset_home_hint">Free-form input is disabled · Pick a business intent below</string>
+    <string name="preset_configure">Configure</string>
+    <string name="preset_locked_title">Fixed instruction template · Parameter injection only</string>
+    <string name="preset_locked_desc">Core steps are fixed by policy. Your parameters are remembered automatically.</string>
+    <string name="preset_reset_defaults">Reset</string>
+    <string name="preset_launch">Launch Intent</string>
+    <string name="preset_launch_guide">Without board</string>
+    <string name="preset_max_steps_hint">Step budget: %1$d steps (including paging &amp; return)</string>
+    <string name="preset_valid_lines_count">%1$d valid</string>
+    <string name="preset_recent_runs">Recent runs for this intent</string>
+    <string name="preset_err_required">This field is required.</string>
+    <string name="preset_err_invalid_int">Enter a valid integer.</string>
+    <string name="preset_err_range">Value must be between %1$d and %2$d.</string>
+    <string name="preset_err_empty_list">Enter at least one non-empty line.</string>
+    <string name="preset_err_invalid_choice">Select a valid option.</string>
+    <string name="preset_quick_title">Choose Business Intent</string>
+    <string name="preset_quick_msg">Pick a fixed business intent to configure parameters and run.</string>
+    <string name="preset_reconfigure">Reconfigure &amp; Run Intent</string>
+    <string name="preset_target_app">App: %1$s</string>
+</resources>

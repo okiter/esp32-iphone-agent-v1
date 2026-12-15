@@ -63,7 +63,15 @@ fun Root(vm: AppViewModel, run: RunState?, instruction: Instruction, instruction
                 ReviewScreen(vm, saved, ReviewActions(a.report, runAgain = { goal, steps, intent ->
                     vm.pop(); vm.tab = Tab.Agent
                     if (intent != null) a.home.startIntent(intent) else a.home.start(goal, steps, false)
-                }, continueRun = { words -> vm.pop(); vm.tab = Tab.Agent; a.home.continueRun(saved.id, words) }, stop = a.home.stop), openSave = r.save)
+                }, reconfigurePreset = { presetId ->
+                    vm.pop(); vm.tab = Tab.Agent; vm.push(Route.Preset(presetId))
+                }, stop = a.home.stop))
+            } ?: LaunchedEffect(r) { vm.pop() }
+            is Route.Preset -> vm.preset(r.id)?.let { preset ->
+                PresetIntentScreen(vm, preset, enabled = !running) { rendered, noBoard ->
+                    vm.pop()
+                    a.home.startPreset(rendered, noBoard)
+                }
             } ?: LaunchedEffect(r) { vm.pop() }
             is Route.Intent -> vm.intent(r.id)?.let { item ->
                 IntentScreen(vm, item, enabled = blocker(vm) == null && !running) { i -> vm.pop(); a.home.startIntent(i) }

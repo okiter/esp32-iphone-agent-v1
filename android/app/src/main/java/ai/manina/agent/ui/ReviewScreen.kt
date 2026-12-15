@@ -9,11 +9,11 @@
 package ai.manina.agent.ui
 
 import ai.manina.agent.R
-import ai.manina.agent.act.planLines
 import ai.manina.agent.data.DraftStep
 import ai.manina.agent.data.RunReview
 import ai.manina.agent.data.SavedIntent
 import ai.manina.agent.data.SavedRun
+import ai.manina.agent.preset.PresetRegistry
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,9 +29,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Flag
@@ -67,7 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.runtime.collectAsState
 import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -82,6 +79,8 @@ class ReviewActions(
     val report: (ReportTarget) -> Unit,
     /** Start [goal] again (with [steps], one per line); [intent]: the saved intent it runs for. */
     val runAgain: (goal: String, steps: String, intent: SavedIntent?) -> Unit,
+    /** Open the parameterized fixed business intent to reconfigure and run. */
+    val reconfigurePreset: (presetId: String) -> Unit = {},
     /** Continue this run with the person's follow-up ("" = the same goal again). */
     val continueRun: (followUp: String) -> Unit = {},
     /** Stop the run this review shows while it is still going. */
@@ -89,8 +88,7 @@ class ReviewActions(
 )
 
 @Composable
-/** [openSave]: New Intent › Save last run: Save as Intent opens at once, for a new intent. */
-fun ReviewScreen(vm: AppViewModel, run: SavedRun, a: ReviewActions, openSave: Boolean = false) {
+fun ReviewScreen(vm: AppViewModel, run: SavedRun, a: ReviewActions) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val steps = remember(run.id) { mutableStateListOf(*RunReview.load(run).toTypedArray()) }
@@ -103,15 +101,12 @@ fun ReviewScreen(vm: AppViewModel, run: SavedRun, a: ReviewActions, openSave: Bo
     var more by remember { mutableStateOf(false) }
     var showPlan by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(openSave) }
     var correcting by remember { mutableStateOf<Int?>(null) }
-    var optimizing by remember { mutableStateOf(false) }
-    var optimized by remember(run.id) { mutableStateOf<Pair<String, List<String>>?>(null) }
     val video = remember(run.id) { run.video }
     var showVideo by remember(run.id) { mutableStateOf(false) }
     var videoTime by remember(run.id) { mutableDoubleStateOf(steps.firstOrNull()?.step?.t ?: video.firstOrNull()?.second ?: 0.0) }
     val videoMode = showVideo && video.isNotEmpty()
-    val intent = run.intent?.let { vm.intent(it) }
+    val presetTarget = PresetRegistry.byId(run.intent) ?: PresetRegistry.builtIn.firstOrNull()
     val readOnly = run.imported
     val d = steps.getOrNull(index)
     val summary = AppViewModel.describe(context, run.status, run.message, run.steps.size)
@@ -198,7 +193,6 @@ fun ReviewScreen(vm: AppViewModel, run: SavedRun, a: ReviewActions, openSave: Bo
             } else {
                 StepPager(run, steps, index, hidden = blur && !revealed && !demo, onReveal = { revealed = true }, onIndex = { index = it; playing = false },
                     modifier = Modifier.weight(1f))
-                val startFrom = stringResource(R.string.ri_start_from, stepLine(d.step))
                 val next = steps.indices.firstOrNull { it > index && steps[it].uncertain } ?: steps.indices.firstOrNull { it < index && steps[it].uncertain }
                 StepCard(d, readOnly, StepCardActions(
                     mark = { ok ->
@@ -208,7 +202,7 @@ fun ReviewScreen(vm: AppViewModel, run: SavedRun, a: ReviewActions, openSave: Bo
                         if (!ok && !wasWrong) vm.runWrong(run.id) // what was learned from this run is undone (iOS runVerdict)
                     },
                     correct = { correcting = index },
-                    rerun = { a.runAgain((intent?.goal() ?: run.goal) + "\n\n" + startFrom, "", null) },
+                    rerun = null,
                     delete = {
                         steps.removeAt(index); save()
                         index = index.coerceAtMost(maxOf(0, steps.lastIndex))
@@ -223,18 +217,8 @@ fun ReviewScreen(vm: AppViewModel, run: SavedRun, a: ReviewActions, openSave: Bo
                     onPlay = { if (!playing && index >= steps.lastIndex) index = 0; playing = !playing })
             }
         }
-        if (!readOnly && !going) BottomBar {
-            // iOS: Retry for a run that failed or was stopped; a finished one has none (its Continue line goes on from it)
-            if (run.status != "done") BigButton(stringResource(R.string.ri_retry), Icons.Filled.Refresh, {
-                if (intent != null) a.runAgain(intent.goal(), intent.steps, intent) else a.runAgain(run.goal, "", null)
-            })
-            // demo mode: no AI call (Optimize) and nothing saved among the person's intents
-            if (!vm.demo) Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                TintedButton(stringResource(R.string.opt_title), Icons.Filled.AutoAwesome, { optimizing = true }, Modifier.weight(1f))
-                TintedButton(stringResource(if (intent == null) R.string.ri_save_as_intent else R.string.ri_save_intent),
-                    if (intent == null) Icons.Filled.BookmarkBorder else Icons.Filled.Bookmark, { saving = true }, Modifier.weight(1f))
-            }
-            ContinueLine(run.goal, a.continueRun)
+        if (!readOnly && !going && presetTarget != null) BottomBar {
+            BigButton(stringResource(R.string.preset_reconfigure), Icons.Filled.Tune, { a.reconfigurePreset(presetTarget.id) })
         }
     }
     if (showPlan) PlanDialog(run.plan, onReport = { showPlan = false; a.report(ReportTarget(run.id, run.goal, null, run.plan)) }) { showPlan = false }
@@ -246,26 +230,6 @@ fun ReviewScreen(vm: AppViewModel, run: SavedRun, a: ReviewActions, openSave: Bo
             correcting = null
             edit(i) { it.copy(fix = point, note = note, verdict = if (point != null || note.isNotEmpty()) false else it.verdict, uncertain = false) }
         }, onCancel = { correcting = null })
-    }
-    if (optimizing) OptimizeSheet(vm, intent?.prompt ?: run.goal, intent?.hints.orEmpty(), run.status, steps.toList(),
-        onAccept = { pr, h -> optimizing = false; optimized = pr to h; saving = true }, onClose = { optimizing = false })
-    if (saving) {
-        // The person's notes join the checklist (iOS ReviewDraft.intent), and the plan becomes the steps.
-        val notes = steps.mapNotNull { fixLine(it) }
-        val demo = ai.manina.agent.record.DemoRun.isDemo(run)
-        val target = if (openSave) null else intent
-        // a recording: its reviewed steps become the recorded steps (DemoRun.intent), not a plan
-        val base = target ?: SavedIntent(name = if (demo) run.message else "", prompt = run.goal, steps = if (demo) "" else planLines(run.plan).joinToString("\n"))
-        val initial = optimized?.let { (pr, h) -> base.copy(prompt = pr, hints = h) } ?: base.copy(hints = base.hints + notes.filter { it !in base.hints })
-        SaveIntentSheet(initial, isNew = target == null, refRun = run.id, onSave = { picked ->
-            saving = false
-            val folder = vm.getApplication<ai.manina.agent.App>().intents.folder(picked.id)
-            val item = if (demo && folder != null) ai.manina.agent.record.DemoRun.intent(picked, run, steps.toList(), folder) else picked
-            vm.saveIntent(item)
-            vm.pop()
-            vm.tab = Tab.Agent
-            vm.push(Route.Intent(item.id))
-        }, onCancel = { saving = false })
     }
 }
 

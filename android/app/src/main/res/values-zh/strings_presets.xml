@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="preset_section_title">业务意图</string>
+    <string name="preset_section_footer">请选择固定业务意图并注入动态参数，已关闭自由文本指令输入。</string>
+    <string name="preset_home_hint">自由任务输入已关闭 · 请选择下方业务意图</string>
+    <string name="preset_configure">配置</string>
+    <string name="preset_locked_title">底层指令模板已固定 · 仅注入动态参数</string>
+    <string name="preset_locked_desc">核心执行流程已固化不可修改，填写的参数会自动记忆到下次使用。</string>
+    <string name="preset_reset_defaults">重置默认</string>
+    <string name="preset_launch">启动意图</string>
+    <string name="preset_launch_guide">无板子引导</string>
+    <string name="preset_max_steps_hint">自动步数上限：%1$d 步（含翻页与返回）</string>
+    <string name="preset_valid_lines_count">有效 %1$d 条</string>
+    <string name="preset_recent_runs">该意图最近运行</string>
+    <string name="preset_err_required">请填写此项</string>
+    <string name="preset_err_invalid_int">请输入有效整数</string>
+    <string name="preset_err_range">请输入 %1$d 到 %2$d 之间的整数</string>
+    <string name="preset_err_empty_list">请至少填写一条有效内容（每行一条）</string>
+    <string name="preset_err_invalid_choice">请选择有效选项</string>
+    <string name="preset_quick_title">选择业务意图</string>
+    <string name="preset_quick_msg">请选择一个固定业务意图并填写参数后运行。</string>
+    <string name="preset_reconfigure">重新配置并运行此意图</string>
+    <string name="preset_target_app">目标应用：%1$s</string>
+</resources>

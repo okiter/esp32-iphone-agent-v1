@@ -16,6 +16,8 @@ import ai.manina.agent.board.Pairing
 import ai.manina.agent.board.PointerModes
 import ai.manina.agent.data.SavedIntent
 import ai.manina.agent.data.SavedRun
+import ai.manina.agent.preset.PresetIntent
+import ai.manina.agent.preset.PresetRegistry
 import ai.manina.agent.run.RunState
 import android.annotation.SuppressLint
 import android.app.Application
@@ -42,6 +44,7 @@ enum class SetupPage { Welcome, Board, Account }
 /** A screen pushed over the tabs. */
 sealed interface Route {
     data class Review(val id: String, val save: Boolean = false) : Route
+    data class Preset(val id: String) : Route
     data class Intent(val id: String) : Route
     /** A .intent file opened from another app: pick what to add. */
     data class IntentFile(val name: String, val items: List<ai.manina.agent.data.IntentArchive.Item>) : Route
@@ -146,6 +149,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var intents by mutableStateOf(app.intents.list())
         private set
+
+    val presets: List<PresetIntent> = PresetRegistry.all()
+    fun preset(id: String): PresetIntent? = PresetRegistry.byId(id)
+    fun loadPresetParams(preset: PresetIntent): Map<String, String> = app.presetParams.load(preset)
+    fun savePresetParams(presetId: String, values: Map<String, String>) = app.presetParams.save(presetId, values)
+    fun resetPresetParams(preset: PresetIntent): Map<String, String> = app.presetParams.reset(preset)
+    fun presetRuns(presetId: String): List<SavedRun> = runs.filter { it.intent == presetId }
 
     fun reloadRuns() { viewModelScope.launch { runs = withContext(Dispatchers.IO) { app.runs.list() } } }
     fun run(id: String): SavedRun? = runs.firstOrNull { it.id == id } ?: app.runs.get(id)

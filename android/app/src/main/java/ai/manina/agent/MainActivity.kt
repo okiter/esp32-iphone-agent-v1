@@ -76,6 +76,9 @@ class MainActivity : ComponentActivity() {
     private var pendingSteps = ""
     private var pendingIntent: String? = null
     private var pendingPrevious: String? = null
+    private var pendingMaxSteps = ai.manina.agent.run.RunLoop.DEFAULT_MAX_STEPS
+    private var pendingPace: String? = null
+    private var pendingTargetPackage: String? = null
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
         val bt = Build.VERSION.SDK_INT < 31 || granted[Manifest.permission.BLUETOOTH_CONNECT] != false
@@ -86,9 +89,28 @@ class MainActivity : ComponentActivity() {
     private val projection = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val data = r.data
         if (r.resultCode == Activity.RESULT_OK && data != null) {
-            TaskService.start(this, pendingGoal, pendingSteps, pendingNoBoard, r.resultCode, data, pendingIntent, pendingPrevious)
-            // Without a board nothing can press Home for us, and the first frame must show the phone, not Manina.
-            if (pendingNoBoard) moveTaskToBack(true)
+            val launchIntent = pendingTargetPackage?.let { packageManager.getLaunchIntentForPackage(it) }
+                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            TaskService.start(
+                this,
+                pendingGoal,
+                pendingSteps,
+                pendingNoBoard,
+                r.resultCode,
+                data,
+                pendingIntent,
+                pendingPrevious,
+                pendingMaxSteps,
+                pendingPace,
+                startHome = launchIntent == null,
+            )
+            // Launch target app from MainActivity's foreground so MIUI doesn't block background start.
+            if (launchIntent != null) {
+                runCatching { startActivity(launchIntent) }.onFailure { if (pendingNoBoard) moveTaskToBack(true) }
+            } else if (pendingNoBoard) {
+                // Without a board nothing can press Home for us, and the first frame must show the phone, not Manina.
+                moveTaskToBack(true)
+            }
         }
     }
 
@@ -149,6 +171,7 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 startIntent = { askToStart(it.goal(), it.steps, false, it.id) },
+                startPreset = ::askToStartPreset,
                 continueRun = ::continueRun, record = ::startRecording,
                 stopRecording = { ai.manina.agent.service.RecordService.stop(this) },
                 cancelRecording = { ai.manina.agent.service.RecordService.cancel(this) }),
@@ -181,10 +204,11 @@ class MainActivity : ComponentActivity() {
                     }, onClose = { reporting = null })
                 }
                 vm.sentId?.let { ReportSentDialog(it) { vm.sentId = null } }
-                if (quickAsk) QuickAskDialog(run?.takeIf { it.status == "running" }?.goal, Entry.ranked(vm.intents, vm.runs.map { it.goal }).take(6),
-                    onSend = { text -> quickAsk = false; quickTask(text) },
-                    onPick = { i -> quickAsk = false; vm.goal = i.prompt; askToStart(i.prompt, i.steps, vm.boardAddress == null) },
-                    onClose = { quickAsk = false })
+                if (quickAsk) QuickAskDialog(
+                    presets = vm.presets,
+                    onPickPreset = { preset -> quickAsk = false; home(); vm.push(Route.Preset(preset.id)) },
+                    onClose = { quickAsk = false },
+                )
                 offeredKey?.let { k -> KeyOfferDialog(k, onUse = { offeredKey = null; vm.saveKey(k) }, onCancel = { offeredKey = null }) }
             }
         }
@@ -265,30 +289,13 @@ class MainActivity : ComponentActivity() {
         vm.tab = Tab.Agent
     }
 
-    /** A run from outside asks as the Start button does: the consent dialog, then the system capture dialog. */
+    /** External shortcuts/tiles route to a fixed business intent parameter screen instead of accepting arbitrary free text. */
     private fun runFromEntry(r: EntryRequest.Run) {
         val current = TaskBus.run.value
         if (current?.status == "running") { vm.notice = getString(R.string.entry_already_running, current.goal); return }
-        lifecycleScope.launch {
-            // A shortcut's intent that was deleted since doesn't fall back to another one.
-            val picked = r.goal?.let { it to "" } ?: (if (r.intentId != null) vm.intent(r.intentId)
-                else withContext(Dispatchers.IO) { Entry.last(vm.intents, (application as App).runs.list().map { it.goal }) })
-                ?.let { it.prompt to it.steps }
-            if (picked == null) { vm.notice = getString(R.string.entry_no_intents); return@launch }
-            vm.goal = picked.first
-            askToStart(picked.first, picked.second, vm.boardAddress == null)
-        }
-    }
-
-    /** The quick sheet's text: joins the running task (iOS steer), else starts one. */
-    private fun quickTask(text: String) {
-        if (TaskBus.run.value?.status == "running") {
-            TaskBus.steer.trySend(text)
-            vm.success(getString(R.string.entry_added))
-        } else {
-            vm.goal = text
-            askToStart(text, "", vm.boardAddress == null)
-        }
+        val preset = vm.preset(r.intentId ?: "") ?: vm.presets.firstOrNull()
+        if (preset == null) { vm.notice = getString(R.string.entry_no_intents); return }
+        vm.push(Route.Preset(preset.id))
     }
 
     /**
@@ -311,8 +318,30 @@ class MainActivity : ComponentActivity() {
         vm.openIntentFile(uri)
     }
 
+    /** Start a validated parameterized fixed business intent directly (after system capture consent). */
+    private fun askToStartPreset(rendered: ai.manina.agent.preset.RenderedPreset, noBoard: Boolean) {
+        askToStart(
+            goal = rendered.goal,
+            steps = rendered.steps,
+            noBoard = noBoard,
+            intentId = rendered.presetId,
+            maxSteps = rendered.maxSteps,
+            pace = rendered.pace.raw,
+            targetPackage = rendered.targetPackage,
+        )
+    }
+
     /** Start (or ▶ on an intent, [intentId]): what is missing opens its fix; otherwise the per-task consent, then capture. */
-    private fun askToStart(goal: String, steps: String, noBoard: Boolean, intentId: String? = null, previous: String? = null) {
+    private fun askToStart(
+        goal: String,
+        steps: String,
+        noBoard: Boolean,
+        intentId: String? = null,
+        previous: String? = null,
+        maxSteps: Int = ai.manina.agent.run.RunLoop.DEFAULT_MAX_STEPS,
+        pace: String? = null,
+        targetPackage: String? = null,
+    ) {
         vm.notice = null
         if (vm.demo) { // the scripted run: no consent, capture or board, nothing is sent (MockRunner)
             if (goal.isBlank()) vm.notice = getString(R.string.need_goal) else { vm.tab = Tab.Agent; MockRunner.start(application as App, goal.trim()) }
@@ -323,24 +352,31 @@ class MainActivity : ComponentActivity() {
             goal.isBlank() -> vm.notice = getString(R.string.need_goal)
             ai.manina.agent.record.DemoRecorder.state.value.busy -> vm.notice = getString(R.string.rec_finish_first)
             block != null && !(noBoard && vm.boardAddress == null && vm.credentials != null && vm.disclosureAccepted && !needsAiConsent(vm)) -> block.fix()
-            else -> { pendingGoal = goal.trim(); pendingSteps = steps; pendingIntent = intentId; pendingPrevious = previous; consentFor = noBoard }
+            else -> {
+                pendingGoal = goal.trim()
+                pendingSteps = steps
+                pendingIntent = intentId
+                pendingPrevious = previous
+                pendingMaxSteps = maxSteps
+                pendingPace = pace
+                pendingTargetPackage = targetPackage
+                consentFor = noBoard
+            }
         }
     }
 
-    /** Continue a finished run: the earlier goal plus the follow-up, as a new run linked to it (FollowUp). */
+    /** Redirect legacy FollowUp notification actions to the fixed preset configuration screen. */
     private fun continueRun(runId: String, followUp: String) {
         val prev = vm.run(runId) ?: run { vm.notice = getString(R.string.entry_run_gone); return }
-        val goal = ai.manina.agent.data.FollowUp.goal(prev.goal, followUp)
-        vm.goal = goal
-        askToStart(goal, "", vm.boardAddress == null, previous = prev.id)
+        val target = vm.preset(prev.intent ?: "") ?: vm.presets.firstOrNull() ?: return
+        vm.push(Route.Preset(target.id))
     }
 
-    /** The same task as a finished run: its intent's steps when it came from one, the same follow-up chain. */
+    /** Retry opens the preset parameter screen when linked to a fixed business intent. */
     private fun retryRun(runId: String) {
         val prev = vm.run(runId) ?: run { vm.notice = getString(R.string.entry_run_gone); return }
-        val intent = prev.intent?.let { id -> vm.intents.firstOrNull { it.id == id } }
-        vm.goal = prev.goal
-        askToStart(intent?.goal() ?: prev.goal, intent?.steps.orEmpty(), vm.boardAddress == null, intent?.id, prev.previous)
+        val target = vm.preset(prev.intent ?: "") ?: vm.presets.firstOrNull() ?: return
+        vm.push(Route.Preset(target.id))
     }
 
     /** After the task consent: permissions, then Android's capture dialog (a fresh token for every task). */
