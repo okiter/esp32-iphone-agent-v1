@@ -267,7 +267,8 @@ class TaskService : Service() {
                 cachedPlan = cached, recorded = AfterRun.replaySteps(app, intent),
                 until = intent?.until, maxLoops = intent?.maxLoops ?: ai.manina.agent.run.ScriptRun.DEFAULT_LOOPS, judge = lookers?.planner,
                 copy = ::copyText, lookAhead = app.settings.lookAhead && pacer == null,
-                reader = lookers?.reader, auditor = lookers?.planner, pacer = pacer, startHome = startHome)
+                reader = lookers?.reader, auditor = lookers?.planner, pacer = pacer, startHome = startHome,
+                coordStore = app.learnedCoords, coordIntentKey = intentId.orEmpty())
             this.loop = loop
             runId = loop.state.id
             TaskBus.run.value = loop.state

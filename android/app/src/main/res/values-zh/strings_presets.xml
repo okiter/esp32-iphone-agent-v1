@@ -15,10 +15,18 @@
     <string name="preset_err_required">请填写此项</string>
     <string name="preset_err_invalid_int">请输入有效整数</string>
     <string name="preset_err_range">请输入 %1$d 到 %2$d 之间的整数</string>
-    <string name="preset_err_empty_list">请至少填写一条有效内容（每行一条）</string>
+    <string name="preset_err_empty_list">请至少填写一条有效内容（支持 ; 分隔或换行）</string>
     <string name="preset_err_invalid_choice">请选择有效选项</string>
     <string name="preset_quick_title">选择业务意图</string>
     <string name="preset_quick_msg">请选择一个固定业务意图并填写参数后运行。</string>
     <string name="preset_reconfigure">重新配置并运行此意图</string>
     <string name="preset_target_app">目标应用：%1$s</string>
+    <string name="preset_group_filter">笔记与账号过滤（可选）</string>
+    <string name="preset_group_xhs_filter">小红书搜索筛选（可选）</string>
+    <string name="preset_expand">展开</string>
+    <string name="preset_collapse">收起</string>
+    <string name="preset_xhs_filter_default">当前：默认（综合 · 全部不限）</string>
+    <string name="preset_xhs_filter_custom">已选：%1$s</string>
+    <string name="preset_filter_empty">当前：未设置关键词过滤（点击展开可填）</string>
+    <string name="preset_filter_active_count">已设置 %1$d 项过滤条件</string>
 </resources>

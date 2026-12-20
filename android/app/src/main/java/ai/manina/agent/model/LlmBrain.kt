@@ -176,26 +176,39 @@ class LlmBrain(
             if (ask.kind == "plan" || ask.kind == "replan") append(OCR_STEPS)
         }
 
-        /** The first JSON object in a reply (fenced, after a thinking block, or with words around it). */
-        fun jsonIn(reply: String): JSONObject? {
+        /** All top-level balanced JSON objects in a reply (fenced, after a thinking block, or with words around it). */
+        fun jsonObjectsIn(reply: String): List<JSONObject> {
             val t = reply.substringAfterLast("</think>")
+            val out = mutableListOf<JSONObject>()
             var start = t.indexOf('{')
             while (start >= 0) {
                 var depth = 0
                 var quoted = false
                 var i = start
+                var parsed: JSONObject? = null
                 while (i < t.length) {
                     val c = t[i]
                     if (quoted) { if (c == '\\') i++ else if (c == '"') quoted = false }
                     else if (c == '"') quoted = true
                     else if (c == '{') depth++
-                    else if (c == '}' && --depth == 0) { runCatching { return JSONObject(t.substring(start, i + 1)) }; break }
+                    else if (c == '}' && --depth == 0) {
+                        parsed = runCatching { JSONObject(t.substring(start, i + 1)) }.getOrNull()
+                        break
+                    }
                     i++
                 }
-                start = t.indexOf('{', start + 1)
+                if (parsed != null) {
+                    out += parsed
+                    start = t.indexOf('{', i + 1)
+                } else {
+                    start = t.indexOf('{', start + 1)
+                }
             }
-            return null
+            return out
         }
+
+        /** The first JSON object in a reply (fenced, after a thinking block, or with words around it). */
+        fun jsonIn(reply: String): JSONObject? = jsonObjectsIn(reply).firstOrNull()
 
         /** {"plan": [...]} (or a plain numbered list) as the numbered plan RunLoop keeps. */
         fun parsePlan(reply: String): String {
@@ -231,17 +244,50 @@ class LlmBrain(
         private val OPS = setOf("TAP", "SWIPE_UP", "SWIPE_DOWN", "SWIPE_LEFT", "SWIPE_RIGHT", "TYPE", "OPEN", "BACK", "HOME", "WAIT", "DONE", "HANDBACK",
             "REMEMBER", "LEARN", "TOOL", "GUIDE")
 
-        /** One step, read leniently: JSON (any case, "action" for "op", "point"/"coordinate" for x y), else a DO line. */
+        /** One step, read leniently: JSON (any case, "action" for "op", "point"/"coordinate" for x y, or bbox), else a DO line. */
         fun parseStep(reply: String): StepReply? {
-            val j = jsonIn(reply) ?: return parseDoLine(reply)
+            for (obj in jsonObjectsIn(reply)) {
+                parseStepObject(obj)?.let { return it }
+            }
+            return parseDoLine(reply)
+        }
+
+        private fun parseStepObject(rawObj: JSONObject): StepReply? {
+            val j = if (rawObj.optString("op").isEmpty() && rawObj.optString("action").isEmpty()) {
+                (rawObj.optJSONArray("steps") ?: rawObj.optJSONArray("actions"))?.optJSONObject(0) ?: rawObj
+            } else {
+                rawObj
+            }
             var op = (j.optString("op").ifEmpty { j.optString("action") }).trim().uppercase().replace(' ', '_')
             op = OP_ALIASES[op] ?: op
             if (op == "SWIPE" || op == "SCROLL") op = swipeOp(op, j.optString("direction")) ?: return null
             if (op !in OPS) return null
             var x = num(j.opt("x")); var y = num(j.opt("y"))
             val point = j.opt("point") ?: j.opt("coordinate") ?: j.opt("coordinates")
-            if (x == null && point is JSONArray && point.length() >= 2) { x = num(point.opt(0)); y = num(point.opt(1)) }
+            if (x == null && point is JSONArray) {
+                if (point.length() == 4) {
+                    val x1 = num(point.opt(0)); val y1 = num(point.opt(1))
+                    val x2 = num(point.opt(2)); val y2 = num(point.opt(3))
+                    if (x1 != null && y1 != null && x2 != null && y2 != null) {
+                        x = (x1 + x2) / 2.0
+                        y = (y1 + y2) / 2.0
+                    }
+                } else if (point.length() >= 2) {
+                    x = num(point.opt(0)); y = num(point.opt(1))
+                }
+            }
             if (x == null && point is JSONObject) { x = num(point.opt("x")); y = num(point.opt("y")) }
+            if (x == null) {
+                val box = (j.opt("box") ?: j.opt("bbox") ?: j.opt("bbox_2d")) as? JSONArray
+                if (box != null && box.length() == 4) {
+                    val x1 = num(box.opt(0)); val y1 = num(box.opt(1))
+                    val x2 = num(box.opt(2)); val y2 = num(box.opt(3))
+                    if (x1 != null && y1 != null && x2 != null && y2 != null) {
+                        x = (x1 + x2) / 2.0
+                        y = (y1 + y2) / 2.0
+                    }
+                }
+            }
             if (op == "TAP" && (x == null || y == null)) return null
             if (op == "TOOL") return StepReply(op, j.optString("step"), text = j.optString("query").ifEmpty { j.optString("text") },
                 app = j.optString("tool").ifEmpty { j.optString("name") })

@@ -89,6 +89,11 @@ class LlmTest {
         assertEquals(LlmBrain.parseStep("THINK: x\nDO: tap 152 362")!!.y!!, 362.0, 0.0)
         assertEquals("SWIPE_UP", LlmBrain.parseStep("DO: swipe 500 800 500 300")!!.op)
         assertEquals("all set", LlmBrain.parseStep("THINK: ok\nDO: done all set")!!.answer)
+        // Wrapped step object, 4-element bbox coordinates, and skipping non-step JSON objects
+        val wrapped = LlmBrain.parseStep("""{"steps":[{"op":"TAP","x":103,"y":128}]}""")!!
+        assertEquals("TAP", wrapped.op); assertEquals(103.0, wrapped.x!!, 0.0); assertEquals(128.0, wrapped.y!!, 0.0)
+        val boxed = LlmBrain.parseStep("""{"note":"ignored"} {"op":"TAP","bbox":[40,110,166,146]}""")!!
+        assertEquals("TAP", boxed.op); assertEquals(103.0, boxed.x!!, 0.0); assertEquals(128.0, boxed.y!!, 0.0)
     }
 
     @Test fun actResults() {

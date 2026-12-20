@@ -9,14 +9,15 @@ import ai.manina.agent.preset.PresetRenderer
 import ai.manina.agent.preset.RenderedPreset
 import ai.manina.agent.preset.ValidationError
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -30,6 +31,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.PlayArrow
@@ -56,6 +59,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.text.DateFormat
 import java.util.Date
@@ -74,6 +78,8 @@ fun PresetIntentScreen(
         mutableStateMapOf<String, String>().apply { putAll(vm.loadPresetParams(preset)) }
     }
     var errors by remember(preset.id) { mutableStateOf<Map<String, ValidationError>>(emptyMap()) }
+    var filterExpanded by remember(preset.id) { mutableStateOf(false) }
+    var xhsFilterExpanded by remember(preset.id) { mutableStateOf(false) }
     val block = blocker(vm)
     val recentRuns = vm.presetRuns(preset.id)
 
@@ -86,6 +92,16 @@ fun PresetIntentScreen(
         val rendered = PresetRenderer.render(preset, currentMap, zh)
         onLaunch(rendered, noBoard)
     }
+
+    fun updateParam(key: String, next: String) {
+        values[key] = next
+        if (errors.containsKey(key)) errors = errors - key
+    }
+
+    val filterSpecs = remember(preset) { preset.params.filter { it.group == "filter" } }
+    val xhsFilterSpecs = remember(preset) { preset.params.filter { it.group == "xhs_filter" } }
+    var renderedFilterGroup = false
+    var renderedXhsFilterGroup = false
 
     Column(Modifier.fillMaxSize().background(p.grouped)) {
         TitleBar(preset.name(zh), stringResource(R.string.tab_agent), onBack = vm::pop) {
@@ -138,19 +154,42 @@ fun PresetIntentScreen(
             }
 
             preset.params.forEach { spec ->
-                val value = values[spec.key].orEmpty()
-                val err = errors[spec.key]
-                ParamSection(
-                    spec = spec,
-                    value = value,
-                    error = err,
-                    zh = zh,
-                    preset = preset,
-                    onValueChange = { next ->
-                        values[spec.key] = next
-                        if (errors.containsKey(spec.key)) errors = errors - spec.key
-                    },
-                )
+                when (spec.group) {
+                    "filter" -> if (!renderedFilterGroup) {
+                        renderedFilterGroup = true
+                        CollapsibleFilterSection(
+                            specs = filterSpecs,
+                            values = values,
+                            expanded = filterExpanded,
+                            zh = zh,
+                            onToggle = { filterExpanded = !filterExpanded },
+                            onValueChange = ::updateParam,
+                        )
+                    }
+                    "xhs_filter" -> if (!renderedXhsFilterGroup) {
+                        renderedXhsFilterGroup = true
+                        CollapsibleXhsFilterSection(
+                            specs = xhsFilterSpecs,
+                            values = values,
+                            expanded = xhsFilterExpanded,
+                            zh = zh,
+                            onToggle = { xhsFilterExpanded = !xhsFilterExpanded },
+                            onValueChange = ::updateParam,
+                        )
+                    }
+                    else -> if (spec.isVisible(values)) {
+                        val value = values[spec.key].orEmpty()
+                        val err = errors[spec.key]
+                        ParamSection(
+                            spec = spec,
+                            value = value,
+                            error = err,
+                            zh = zh,
+                            preset = preset,
+                            onValueChange = { next -> updateParam(spec.key, next) },
+                        )
+                    }
+                }
             }
 
             if (recentRuns.isNotEmpty()) {
@@ -199,6 +238,151 @@ fun PresetIntentScreen(
 }
 
 @Composable
+private fun ExpandToggleChip(expanded: Boolean, onToggle: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onToggle).padding(horizontal = Space.s, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            stringResource(if (expanded) R.string.preset_collapse else R.string.preset_expand),
+            style = Type.caption.copy(fontWeight = FontWeight.SemiBold),
+            color = p.accent,
+        )
+        Icon(
+            if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+            null,
+            tint = p.accent,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+@Composable
+private fun CollapsibleFilterSection(
+    specs: List<ParamSpec>,
+    values: Map<String, String>,
+    expanded: Boolean,
+    zh: Boolean,
+    onToggle: () -> Unit,
+    onValueChange: (String, String) -> Unit,
+) {
+    val activeCount = specs.count { (values[it.key] ?: it.defaultValue).trim().isNotEmpty() }
+    Section(
+        header = stringResource(R.string.preset_group_filter),
+        trailing = { ExpandToggleChip(expanded = expanded, onToggle = onToggle) },
+    ) {
+        if (!expanded) {
+            ListRow(onClick = onToggle, first = true) {
+                Text(
+                    text = if (activeCount == 0) stringResource(R.string.preset_filter_empty)
+                    else stringResource(R.string.preset_filter_active_count, activeCount),
+                    style = Type.footnote,
+                    color = if (activeCount == 0) p.muted else p.accent,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else {
+            specs.forEachIndexed { idx, spec ->
+                val v = values[spec.key].orEmpty()
+                ListRow(first = idx == 0) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(spec.label(zh), style = Type.caption.copy(fontWeight = FontWeight.SemiBold), color = p.muted)
+                        BasicTextField(
+                            value = v,
+                            onValueChange = { onValueChange(spec.key, it) },
+                            singleLine = true,
+                            textStyle = Type.body.copy(color = p.ink),
+                            cursorBrush = SolidColor(p.accent),
+                            modifier = Modifier.fillMaxWidth(),
+                            decorationBox = { inner ->
+                                Box {
+                                    if (v.isEmpty()) Text(spec.hint(zh), style = Type.subheadline, color = p.tertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    inner()
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleXhsFilterSection(
+    specs: List<ParamSpec>,
+    values: Map<String, String>,
+    expanded: Boolean,
+    zh: Boolean,
+    onToggle: () -> Unit,
+    onValueChange: (String, String) -> Unit,
+) {
+    val nonDefault = specs.mapNotNull { spec ->
+        val cur = (values[spec.key] ?: spec.defaultValue).ifEmpty { spec.defaultValue }
+        if (cur != spec.defaultValue) cur else null
+    }
+    Section(
+        header = stringResource(R.string.preset_group_xhs_filter),
+        trailing = { ExpandToggleChip(expanded = expanded, onToggle = onToggle) },
+    ) {
+        if (!expanded) {
+            ListRow(onClick = onToggle, first = true) {
+                Text(
+                    text = if (nonDefault.isEmpty()) stringResource(R.string.preset_xhs_filter_default)
+                    else stringResource(R.string.preset_xhs_filter_custom, nonDefault.joinToString(" · ")),
+                    style = Type.footnote.copy(fontWeight = if (nonDefault.isEmpty()) FontWeight.Normal else FontWeight.SemiBold),
+                    color = if (nonDefault.isEmpty()) p.muted else p.accent,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else {
+            specs.forEachIndexed { idx, spec ->
+                val current = (values[spec.key] ?: spec.defaultValue).ifEmpty { spec.defaultValue }
+                ListRow(first = idx == 0) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                        Text(spec.label(zh), style = Type.caption.copy(fontWeight = FontWeight.SemiBold), color = p.muted)
+                        val rows = spec.choices.chunked(4)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            rows.forEach { rowChoices ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    rowChoices.forEach { choice ->
+                                        val selected = current == choice.value
+                                        val bg = if (selected) p.accent.copy(alpha = 0.14f) else p.fill
+                                        val fg = if (selected) p.accent else p.ink
+                                        Box(
+                                            modifier = Modifier.weight(1f)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(bg)
+                                                .then(
+                                                    if (selected) Modifier.border(1.dp, p.accent.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                                    else Modifier,
+                                                )
+                                                .clickable { onValueChange(spec.key, choice.value) }
+                                                .padding(vertical = 7.dp, horizontal = 4.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                choice.label(zh),
+                                                style = Type.caption.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+                                                color = fg,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    repeat(4 - rowChoices.size) { Spacer(Modifier.weight(1f)) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ParamSection(
     spec: ParamSpec,
     value: String,
@@ -234,7 +418,8 @@ private fun ParamSection(
     Section(header = spec.label(zh), footer = if (error == null) footerText else null, trailing = trailing) {
         when (spec.type) {
             ParamType.TEXT -> {
-                Field(value, onValueChange, spec.hint(zh), single = true)
+                val isAiPrompt = spec.key == "ai_prompt"
+                Field(value, onValueChange, spec.hint(zh), single = !isAiPrompt, minHeight = if (isAiPrompt) 88 else 44)
             }
             ParamType.INT -> {
                 val minVal = spec.min ?: 1
@@ -272,7 +457,37 @@ private fun ParamSection(
             ParamType.MULTILINE_LIST -> {
                 Field(value, onValueChange, spec.hint(zh), single = false, minHeight = 104)
             }
-            ParamType.CHOICE -> {
+            ParamType.CHOICE -> if (spec.uiStyle == "segmented") {
+                ListRow(first = true) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        spec.choices.forEach { choice ->
+                            val selected = value == choice.value
+                            val bg = if (selected) p.accent.copy(alpha = 0.14f) else p.fill
+                            val fg = if (selected) p.accent else p.ink
+                            Box(
+                                modifier = Modifier.weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(bg)
+                                    .then(
+                                        if (selected) Modifier.border(1.2.dp, p.accent, RoundedCornerShape(10.dp))
+                                        else Modifier,
+                                    )
+                                    .clickable { onValueChange(choice.value) }
+                                    .padding(vertical = 10.dp, horizontal = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    choice.label(zh),
+                                    style = Type.footnote.copy(fontWeight = FontWeight.SemiBold),
+                                    color = fg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
                 spec.choices.forEachIndexed { idx, choice ->
                     val selected = value == choice.value
                     ListRow(onClick = { onValueChange(choice.value) }, first = idx == 0) {

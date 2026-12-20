@@ -23,6 +23,13 @@ class ShotTest {
         val b = a.copyOf().also { for (i in n / 2 until n / 2 + 40) it[i] = 0 }
         assertTrue(Shot.changed(a, b))
         assertTrue(Shot.changed(a, ByteArray(10)))
+
+        // Mild focus/overlay tint (~25 gray levels): triggers changed() slightly, NOT majorChange() (>=2% >40 levels)
+        val focusDismiss = a.copyOf().also { for (i in Shot.THUMB_W * 10 until n) it[i] = 128.toByte() }
+        assertTrue(Shot.changed(a, focusDismiss))
+        assertFalse(Shot.majorChange(a, focusDismiss))
+        val pageFlip = a.copyOf().also { for (i in Shot.THUMB_W * 10 until Shot.THUMB_W * 30) it[i] = 0 }
+        assertTrue(Shot.majorChange(a, pageFlip))
     }
 
     @Test fun black() {

@@ -15,10 +15,18 @@
     <string name="preset_err_required">This field is required.</string>
     <string name="preset_err_invalid_int">Enter a valid integer.</string>
     <string name="preset_err_range">Value must be between %1$d and %2$d.</string>
-    <string name="preset_err_empty_list">Enter at least one non-empty line.</string>
+    <string name="preset_err_empty_list">Enter at least one non-empty item (separate with ; or newline).</string>
     <string name="preset_err_invalid_choice">Select a valid option.</string>
     <string name="preset_quick_title">Choose Business Intent</string>
     <string name="preset_quick_msg">Pick a fixed business intent to configure parameters and run.</string>
     <string name="preset_reconfigure">Reconfigure &amp; Run Intent</string>
     <string name="preset_target_app">App: %1$s</string>
+    <string name="preset_group_filter">Note &amp; Account Filters (Optional)</string>
+    <string name="preset_group_xhs_filter">Xiaohongshu Search Filters (Optional)</string>
+    <string name="preset_expand">Expand</string>
+    <string name="preset_collapse">Collapse</string>
+    <string name="preset_xhs_filter_default">Current: Default (General · All)</string>
+    <string name="preset_xhs_filter_custom">Selected: %1$s</string>
+    <string name="preset_filter_empty">Current: No keyword filters set (tap Expand)</string>
+    <string name="preset_filter_active_count">%1$d active filter(s)</string>
 </resources>

@@ -37,15 +37,21 @@ class App : Application() {
     /** Work that outlives a screen or the task service (judging a plan after a run). */
     val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
     val settings by lazy { ai.manina.agent.data.AppSettings.of(this) }
-    val presetParams by lazy {
-        val prefs = getSharedPreferences("preset_params", MODE_PRIVATE)
-        ai.manina.agent.preset.PresetParamStore(object : ai.manina.agent.data.KeyValues {
+    val presetParams by lazy { ai.manina.agent.preset.PresetParamStore(keyValues("preset_params")) }
+    val learnedCoords by lazy {
+        val device = "${android.os.Build.MANUFACTURER}_${android.os.Build.MODEL}"
+        ai.manina.agent.run.LearnedCoordStore(keyValues("learned_coords"), deviceKey = device)
+    }
+
+    private fun keyValues(name: String): ai.manina.agent.data.KeyValues {
+        val prefs = getSharedPreferences(name, MODE_PRIVATE)
+        return object : ai.manina.agent.data.KeyValues {
             override fun bool(key: String, default: Boolean) = prefs.getBoolean(key, default)
             override fun putBool(key: String, value: Boolean) = prefs.edit().putBoolean(key, value).apply()
             override fun string(key: String): String? = prefs.getString(key, null)
             override fun putString(key: String, value: String?) =
                 prefs.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply()
-        })
+        }
     }
     val intents by lazy {
         val prefs = getSharedPreferences("intents", MODE_PRIVATE)

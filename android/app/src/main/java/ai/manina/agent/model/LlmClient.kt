@@ -145,15 +145,37 @@ class LlmClient(baseUrl: String, private val apiKey: String, private val extra: 
         }
     }
 
-    private fun open(url: String): HttpURLConnection = (URL(url).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 30_000
-        readTimeout = 120_000 // no byte for this long = hung; thinking models can take a while before the first one
-        if (apiKey.isNotEmpty()) setRequestProperty("Authorization", "Bearer $apiKey")
-        setRequestProperty("User-Agent", "manina-android/${BuildConfig.VERSION_NAME}")
-        if (url.contains("openrouter.ai")) { setRequestProperty("HTTP-Referer", "https://manina.ai"); setRequestProperty("X-Title", "Manina AI") }
+    private fun open(url: String): HttpURLConnection {
+        if (!isCleartextAllowed(url)) {
+            throw ApiError(0, "config", "cleartext_public", "Public endpoints must use https://")
+        }
+        return (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 30_000
+            readTimeout = 120_000 // no byte for this long = hung; thinking models can take a while before the first one
+            if (apiKey.isNotEmpty()) setRequestProperty("Authorization", "Bearer $apiKey")
+            setRequestProperty("User-Agent", "manina-android/${BuildConfig.VERSION_NAME}")
+            if (url.contains("openrouter.ai")) { setRequestProperty("HTTP-Referer", "https://manina.ai"); setRequestProperty("X-Title", "Manina AI") }
+        }
     }
 
     companion object {
+        /** Allow https:// anywhere; allow http:// only for localhost, .local, RFC1918 LAN, or CGNAT/Tailscale IPs. */
+        fun isCleartextAllowed(url: String): Boolean {
+            val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
+            val scheme = uri.scheme?.lowercase() ?: return false
+            if (scheme == "https") return true
+            if (scheme != "http") return false
+            val host = uri.host?.lowercase()?.trim('[', ']') ?: return false
+            if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host.endsWith(".local")) return true
+            val parts = host.split('.').mapNotNull { it.toIntOrNull() }
+            if (parts.size != 4 || parts.any { it !in 0..255 }) return false
+            val (a, b, _, _) = parts
+            return a == 10 ||
+                (a == 172 && b in 16..31) ||
+                (a == 192 && b == 168) ||
+                (a == 100 && b in 64..127)
+        }
+
         fun textFirst(model: String) = model.lowercase().contains("deepseek")
         /** iOS LLMClient.tokenParams. */
         val TOKEN_PARAMS = listOf("max_tokens", "max_completion_tokens")

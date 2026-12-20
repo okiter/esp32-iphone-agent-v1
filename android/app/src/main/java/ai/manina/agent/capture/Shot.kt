@@ -95,6 +95,20 @@ class Shot(
         }
 
         /**
+         * True when at least 2% of non-status-bar pixels changed by more than 40 gray levels: distinguishes a real
+         * page/sheet/panel transition (5.7%–83% on device captures) from an IME focus/cursor dismissal ("单字 >", ~0.1%).
+         */
+        fun majorChange(a: ByteArray, b: ByteArray): Boolean {
+            if (a.size != b.size || a.isEmpty()) return true
+            val start = (a.size / THUMB_W * 4 + 99) / 100 * THUMB_W
+            var big = 0
+            for (i in start until a.size) {
+                if (abs((a[i].toInt() and 0xff) - (b[i].toInt() and 0xff)) > 40) big++
+            }
+            return big.toDouble() / (a.size - start) >= 0.02
+        }
+
+        /**
          * A frame that is all black: a secure window (FLAG_SECURE) or a DRM video. The app stops and hands back,
          * never works around it. "All" = every thumbnail pixel under 8 levels between 8% and 90% of the height (the
          * status and navigation bars are still drawn over a secure window).

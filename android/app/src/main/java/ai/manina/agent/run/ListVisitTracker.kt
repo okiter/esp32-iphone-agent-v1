@@ -4,22 +4,51 @@ import ai.manina.agent.act.Action
 import kotlin.math.abs
 
 /**
- * Runtime memory ledger and anti-revisit guard for multi-item list-detail-comment loops
- * (such as parameterized Xiaohongshu search-and-comment runs).
+ * Runtime memory ledger, anti-revisit guard, and adaptive coordinate observer for multi-item
+ * list-detail-comment loops (such as parameterized Xiaohongshu search-and-comment runs).
  *
  * Tracks:
  * 1. Completed comment count and rotated comment templates across the whole run (immune to 5-step history truncation).
- * 2. Visited card coordinates on the current list screen, shifted vertically by [SWIPE_SHIFT_Y] on `SWIPE_UP` /
- *    `SWIPE_DOWN` so partially visible residual cards at the top edge after a gentle half-screen scroll remain locked.
- * 3. In-detail single-comment guard preventing a second comment tap on the bottom bar (`y > CARD_MAX_Y`) after sending,
- *    while filtering out right-edge floating promo close buttons (`x > CARD_MAX_X`).
+ * 2. Visited card coordinates on the current list screen, shifted vertically on `SWIPE_UP` / `SWIPE_DOWN`
+ *    so partially visible residual cards at the top edge remain locked.
+ * 3. In-detail single-comment guard preventing a second comment tap after sending, while filtering out
+ *    right-edge floating promo close buttons.
+ * 4. Verified UI slot observations fed into [LearnedCoordStore] on successful runs (`status == "done"`), with
+ *    automatic demotion back to vision-model localization if a learned shortcut later stalls twice in a row.
+ *    No hardcoded device coordinates are stored or emitted here.
  */
 class ListVisitTracker(
     val targetCount: Int = 0,
     val commentPool: List<String> = emptyList(),
     val searchKeyword: String = "",
+    val aiCommentPrompt: String = "",
+    val hasFilterTask: Boolean = false,
+    val hasContentFilter: Boolean = false,
+    val requiresAlbumEmoji: Boolean = false,
+    val albumEmojiPos: Int = 1,
+    val filterChips: List<FilterChip> = emptyList(),
+    /** When true, [takeScripted] executes coordinate-free actions or trusted learned coordinates from [coordStore]. */
+    val scriptedFlow: Boolean = false,
+    val coordStore: LearnedCoordStore? = null,
+    val coordIntentKey: String = "",
+    /** Expected vertical shift (in 0..1000 screen units) of one `SWIPE_UP` / `SWIPE_DOWN` on the list screen. */
+    val swipeShiftY: Int = DEFAULT_SWIPE_SHIFT_Y,
 ) {
-    enum class Screen { SEARCHING, LIST, DETAIL }
+    enum class Screen { SEARCHING, LIST, FILTERING, DETAIL }
+    enum class AlbumState { NONE, PICKING_IMAGE, ATTACHED }
+
+    /** Purely semantic filter option inside the XHS 「全部 ≡」 panel (no hardcoded coordinates). */
+    data class FilterChip(val dim: String, val label: String) {
+        val slot: String get() = LearnedCoordStore.Slots.filterChip(dim, label)
+        override fun toString(): String = "$dim=$label"
+    }
+
+    /** A deterministic next action the loop performs without asking the model. */
+    sealed interface Scripted {
+        data class Tap(val x: Int, val y: Int, val label: String, val slot: String? = null) : Scripted
+        data class Type(val text: String) : Scripted
+        data class Done(val answer: String) : Scripted
+    }
 
     data class Spot(val x: Int, val y: Int) {
         fun near(otherX: Int, otherY: Int): Boolean =
@@ -31,12 +60,30 @@ class ListVisitTracker(
     var screen: Screen = if (searchKeyword.isNotBlank()) Screen.SEARCHING else Screen.LIST
         private set
 
+    private var coordScopeKey: String? = null
     private var typedSearch = false
+    private var filtersApplied = false
+    private var autoOpenFilterAttempted = false
+    private val chipsDone = mutableSetOf<String>()
+    private var panelConfirmed = false
+    private var albumChecked = false
+    private var pendingSearchConfirmSpot: Spot? = null
+    private var pendingFilterToggleSpot: Spot? = null
+    private var pendingFilterToggleSlot: String? = null
+    private var detailBackWarned = false
+    private var commentSent = false
+    private var openedVideoCommentDrawer = false
+    private var stalledAction: Action? = null
+    private var stalledRepeats = 0
+    private var scriptFocusRetrySlot: String? = null
+
     private val visitedSpots = mutableListOf<Spot>()
     private val comments = mutableListOf<String>()
     private var commentedInCurrentDetail = false
     private var confirmedDetail = false
     private var openedCommentSheet = false
+    var albumState: AlbumState = AlbumState.NONE
+        private set
     private var sendTapsAfterType = 0
     private var lastExitHadSingleSendTap = false
     private var detailSwipes = 0
@@ -44,50 +91,308 @@ class ListVisitTracker(
         private set
     private var justScrolledList = false
 
+    // Locally verified coordinates kept until the entire run ends with status == "done".
+    private val confirmedRunObservations = linkedMapOf<String, MutableList<Spot>>()
+    private val currentFilterObservations = linkedMapOf<String, Spot>()
+    private val currentNoteObservations = linkedMapOf<String, Spot>()
+
     val visitedOnPage: List<Spot> get() = visitedSpots.toList()
     val completedComments: List<String> get() = comments.toList()
     val completedCount: Int get() = comments.size
     val isTargetReached: Boolean get() = targetCount > 0 && completedCount >= targetCount
+    val isCommentSheetOpen: Boolean get() = openedCommentSheet
+    val pendingFilterChips: List<FilterChip> get() = filterChips.filter { it.dim !in chipsDone }
+    val isFilterPanelConfirmed: Boolean get() = panelConfirmed
+
+    /** Binds the active phone resolution so learned coordinates are isolated per device + resolution + intent. */
+    fun bindScreen(width: Int, height: Int) {
+        val store = coordStore ?: return
+        if (width <= 0 || height <= 0) return
+        coordScopeKey = store.scopeKey(coordIntentKey, width, height)
+    }
+
+    /** Returns a device-learned trusted coordinate (0..1000) for [slot], or null if not yet learned. */
+    fun trustedSpot(slot: String): Spot? {
+        val store = coordStore ?: return null
+        val scope = coordScopeKey ?: return null
+        return store.trusted(scope, slot)
+    }
+
+    /** Slot and OCR labels corresponding to the next album-attachment step in [Screen.DETAIL]. */
+    fun nextAlbumTarget(): Pair<String, List<String>> = when (albumState) {
+        AlbumState.NONE -> LearnedCoordStore.Slots.ALBUM_ICON to emptyList()
+        AlbumState.PICKING_IMAGE ->
+            if (albumChecked) LearnedCoordStore.Slots.ALBUM_DONE to listOf("完成(1)", "完成")
+            else LearnedCoordStore.Slots.albumCheckbox(albumEmojiPos) to emptyList()
+        AlbumState.ATTACHED -> LearnedCoordStore.Slots.SEND_ATTACHED to listOf("发送")
+    }
+
+    /**
+     * Next deterministic action for the current screen, or null to let the vision model locate elements dynamically.
+     * Never returns hardcoded coordinates: coordinate taps are emitted only for same-run focus retries or slots that
+     * reached device-level trust in [LearnedCoordStore].
+     */
+    fun takeScripted(): Scripted? {
+        if (!scriptedFlow || stalledRepeats >= 3) return null
+        when (screen) {
+            Screen.SEARCHING -> return pendingSearchConfirmSpot?.let { Scripted.Tap(it.x, it.y, "确认搜索", slot = null) }
+            Screen.LIST -> {
+                pendingFilterToggleSpot?.let {
+                    return Scripted.Tap(it.x, it.y, "全部 ≡ 展开筛选面板", slot = pendingFilterToggleSlot)
+                }
+                if (isTargetReached) return Scripted.Done("已完成 $completedCount/$targetCount 条笔记评论。")
+                if (hasFilterTask && !filtersApplied && visitedSpots.isEmpty()) {
+                    trustedSpot(LearnedCoordStore.Slots.FILTER_TOGGLE)?.let {
+                        return Scripted.Tap(it.x, it.y, "全部 ≡ 展开筛选面板", slot = LearnedCoordStore.Slots.FILTER_TOGGLE)
+                    }
+                }
+                return null
+            }
+            Screen.FILTERING -> {
+                if (!panelConfirmed) return null
+                val next = pendingFilterChips.firstOrNull()
+                return if (next != null) {
+                    trustedSpot(next.slot)?.let {
+                        Scripted.Tap(it.x, it.y, "筛选项 ${next.label}", slot = next.slot)
+                    }
+                } else {
+                    trustedSpot(LearnedCoordStore.Slots.FILTER_COLLAPSE)?.let {
+                        Scripted.Tap(it.x, it.y, "^ 收起 筛选面板", slot = LearnedCoordStore.Slots.FILTER_COLLAPSE)
+                    }
+                }
+            }
+            Screen.DETAIL -> {
+                if (commentSent) {
+                    return trustedSpot(LearnedCoordStore.Slots.DETAIL_BACK)?.let {
+                        Scripted.Tap(it.x, it.y, "左上角 < 返回列表", slot = LearnedCoordStore.Slots.DETAIL_BACK)
+                    }
+                }
+                if (!openedCommentSheet && !commentedInCurrentDetail) return null
+                if (!commentedInCurrentDetail) {
+                    if (albumState != AlbumState.NONE) return null
+                    return nextComment()?.let { Scripted.Type(it) }
+                }
+                if (!requiresAlbumEmoji) {
+                    return if (openedCommentSheet) {
+                        trustedSpot(LearnedCoordStore.Slots.SEND_TEXT)?.let {
+                            Scripted.Tap(it.x, it.y, "红色发送按钮", slot = LearnedCoordStore.Slots.SEND_TEXT)
+                        }
+                    } else {
+                        trustedSpot(LearnedCoordStore.Slots.DETAIL_BACK)?.let {
+                            Scripted.Tap(it.x, it.y, "左上角 < 返回列表", slot = LearnedCoordStore.Slots.DETAIL_BACK)
+                        }
+                    }
+                }
+                return when (albumState) {
+                    AlbumState.NONE -> trustedSpot(LearnedCoordStore.Slots.ALBUM_ICON)?.let {
+                        Scripted.Tap(it.x, it.y, "相册图标", slot = LearnedCoordStore.Slots.ALBUM_ICON)
+                    }
+                    AlbumState.PICKING_IMAGE -> if (albumChecked) {
+                        trustedSpot(LearnedCoordStore.Slots.ALBUM_DONE)?.let {
+                            Scripted.Tap(it.x, it.y, "完成 确认相册图片", slot = LearnedCoordStore.Slots.ALBUM_DONE)
+                        }
+                    } else {
+                        trustedSpot(LearnedCoordStore.Slots.albumCheckbox(albumEmojiPos))?.let {
+                            Scripted.Tap(
+                                it.x,
+                                it.y,
+                                "勾选相册第 $albumEmojiPos 张",
+                                slot = LearnedCoordStore.Slots.albumCheckbox(albumEmojiPos),
+                            )
+                        }
+                    }
+                    AlbumState.ATTACHED -> if (openedCommentSheet) {
+                        trustedSpot(LearnedCoordStore.Slots.SEND_ATTACHED)?.let {
+                            Scripted.Tap(it.x, it.y, "红色发送按钮", slot = LearnedCoordStore.Slots.SEND_ATTACHED)
+                        }
+                    } else {
+                        trustedSpot(LearnedCoordStore.Slots.DETAIL_BACK)?.let {
+                            Scripted.Tap(it.x, it.y, "左上角 < 返回列表", slot = LearnedCoordStore.Slots.DETAIL_BACK)
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /** Next rotated comment template to use for the upcoming note, or null if no pool exists. */
     fun nextComment(): String? =
         if (commentPool.isEmpty()) null else commentPool[completedCount % commentPool.size]
 
-    /** Updates state after an action [a] finished with screen change outcome [changed]. */
-    fun onAction(a: Action, changed: Boolean) {
+    fun shouldAutoOpenFilters(): Boolean =
+        screen == Screen.LIST && hasFilterTask && !filtersApplied && visitedSpots.isEmpty() && !autoOpenFilterAttempted
+
+    /** True once the user flow is already inside Xiaohongshu search/list/detail (prevents reopening home screen). */
+    fun isInAppFlow(): Boolean =
+        screen != Screen.SEARCHING || typedSearch || visitedSpots.isNotEmpty() || completedCount > 0 || filtersApplied
+
+    /** Marks that the model was already warned once about skipping an uncommented note via `<`. */
+    fun noteDetailBackGuardTriggered() { detailBackWarned = true }
+
+    fun noteAutoOpenFilter() { autoOpenFilterAttempted = true }
+
+    private fun stateSnapshot(): String =
+        "$screen|$albumState|$panelConfirmed|${chipsDone.size}|$albumChecked|$openedCommentSheet|" +
+            "$commentedInCurrentDetail|$commentSent|$openedVideoCommentDrawer|$completedCount|$pageScrolls|${visitedSpots.size}|" +
+            "$pendingSearchConfirmSpot|$pendingFilterToggleSpot"
+
+    /**
+     * Updates state after action [a] completes with [changed] / [majorChange], recording verified slot coordinates
+     * and managing automatic demotion when a learned script shortcut stops working.
+     */
+    fun onAction(
+        a: Action,
+        changed: Boolean,
+        majorChange: Boolean = changed,
+        stepText: String = "",
+        fromScript: Boolean = false,
+        scriptSlot: String? = null,
+    ) {
+        val before = stateSnapshot()
         when (screen) {
-            Screen.SEARCHING -> onSearching(a, changed)
-            Screen.LIST -> onList(a, changed)
-            Screen.DETAIL -> onDetail(a, changed)
+            Screen.SEARCHING -> onSearching(a, changed, majorChange, stepText)
+            Screen.LIST -> onList(a, changed, majorChange, stepText, scriptSlot)
+            Screen.FILTERING -> onFiltering(a, changed, majorChange, stepText, fromScript, scriptSlot)
+            Screen.DETAIL -> onDetail(a, changed, majorChange, stepText, fromScript, scriptSlot)
+        }
+        val after = stateSnapshot()
+        if (after != before) {
+            stalledAction = null
+            stalledRepeats = 0
+        } else {
+            val prev = stalledAction
+            stalledRepeats = if (prev != null && Moves.same(a, prev)) stalledRepeats + 1 else 1
+            stalledAction = a
+        }
+
+        val scope = coordScopeKey
+        if (fromScript && scriptSlot != null && coordStore != null && scope != null) {
+            val advanced = after != before
+            val isFocusDismissOnly = !advanced && changed && !majorChange && scriptSlot in FOCUS_DISMISS_TOLERANT_SLOTS
+            if (advanced) {
+                scriptFocusRetrySlot = null
+                coordStore.recordScriptSuccess(scope, scriptSlot)
+            } else if (isFocusDismissOnly && scriptFocusRetrySlot != scriptSlot) {
+                // First tap only dismissed MIUI IME focus bar ("单字 >"): allow one retry before counting failure.
+                scriptFocusRetrySlot = scriptSlot
+            } else {
+                scriptFocusRetrySlot = null
+                coordStore.recordScriptFailure(scope, scriptSlot)
+            }
+        } else if (!fromScript) {
+            scriptFocusRetrySlot = null
         }
     }
 
-    private fun onSearching(a: Action, changed: Boolean) {
-        if (a.action == "type" && a.text.isNotBlank()) {
-            typedSearch = true
+    /** Commits all locally verified slot observations if and only if the full run succeeded (`status == "done"`). */
+    fun onRunFinished(succeeded: Boolean) {
+        if (!succeeded) {
+            currentFilterObservations.clear()
+            currentNoteObservations.clear()
+            confirmedRunObservations.clear()
             return
         }
-        if (!typedSearch || a.action != "tap" || !changed) return
-        val x = a.x ?: return
-        val y = a.y ?: return
-        val confirmedTopOrIme = y <= SEARCH_BAR_MAX_Y || (x >= IME_CONFIRM_MIN_X && y >= IME_CONFIRM_MIN_Y)
-        if (confirmedTopOrIme) {
-            screen = Screen.LIST
-            visitedSpots.clear()
-        } else if (isCardSpot(x, y)) {
-            visitedSpots.clear()
-            rememberSpot(x, y)
-            enterDetail()
+        if (commentSent && commentedInCurrentDetail) {
+            flushNoteObservations()
+        } else {
+            currentNoteObservations.clear()
+        }
+        val store = coordStore ?: return
+        val scope = coordScopeKey ?: return
+        if (confirmedRunObservations.isNotEmpty()) {
+            store.commitRun(scope, confirmedRunObservations)
         }
     }
 
-    private fun onList(a: Action, changed: Boolean) {
+    private fun onSearching(a: Action, changed: Boolean, majorChange: Boolean, stepText: String) {
+        when (a.action) {
+            "type" -> {
+                val t = a.text.trim()
+                if (t.isEmpty()) return
+                val isSearchWord = searchKeyword.isNotBlank() &&
+                    (t == searchKeyword || t.contains(searchKeyword) || searchKeyword.contains(t))
+                if (commentPool.any { it == t } || (searchKeyword.isNotBlank() && !isSearchWord)) {
+                    enterDetail()
+                    recordCommentText(t)
+                    return
+                }
+                typedSearch = true
+                pendingSearchConfirmSpot = null
+                return
+            }
+            "swipe" -> if ((a.direction == "up" || a.direction == "down") && changed) {
+                screen = Screen.LIST
+                shiftSpotsForListSwipe(a.direction)
+                pageScrolls++
+                justScrolledList = true
+                return
+            }
+            "tap" -> {
+                if (!changed) return
+                val x = a.x ?: return
+                val y = a.y ?: return
+                if (isFilterToggle(x, y, stepText)) {
+                    pendingSearchConfirmSpot = null
+                    if (majorChange) {
+                        screen = Screen.FILTERING
+                        panelConfirmed = true
+                        currentFilterObservations.clear()
+                        currentFilterObservations[LearnedCoordStore.Slots.FILTER_TOGGLE] = Spot(x, y)
+                    } else {
+                        screen = Screen.LIST
+                        pendingFilterToggleSpot = Spot(x, y)
+                    }
+                    return
+                }
+                if (!typedSearch) {
+                    if (isBottomCommentBar(x, y, stepText) && majorChange) {
+                        enterDetail()
+                        confirmedDetail = true
+                        openedCommentSheet = true
+                    } else if (isBackCorner(x, y, stepText) && majorChange) {
+                        // Starting from a residual note detail page and tapping `<` returns directly to the search results list.
+                        screen = Screen.LIST
+                        visitedSpots.clear()
+                    } else if (majorChange && isCardSpot(x, y) && y > SEARCH_BAR_MAX_Y) {
+                        visitedSpots.clear()
+                        rememberSpot(x, y)
+                        enterDetail()
+                    }
+                    return
+                }
+                val confirmedTopOrIme = y <= SEARCH_BAR_MAX_Y ||
+                    (x >= IME_CONFIRM_MIN_X && y >= IME_CONFIRM_MIN_Y) ||
+                    (shortStepHint(stepText).containsAny("搜索", "search") && y <= 240)
+                if (confirmedTopOrIme) {
+                    if (majorChange) {
+                        pendingSearchConfirmSpot = null
+                        screen = Screen.LIST
+                        visitedSpots.clear()
+                    } else {
+                        pendingSearchConfirmSpot = Spot(x, y)
+                    }
+                } else if (majorChange && isCardSpot(x, y)) {
+                    pendingSearchConfirmSpot = null
+                    visitedSpots.clear()
+                    rememberSpot(x, y)
+                    enterDetail()
+                }
+            }
+        }
+    }
+
+    private fun onList(
+        a: Action,
+        changed: Boolean,
+        majorChange: Boolean,
+        stepText: String,
+        scriptSlot: String?,
+    ) {
         if (a.action == "type" && a.text.isNotBlank()) {
             if (searchKeyword.isNotBlank() && a.text.trim() == searchKeyword) {
                 visitedSpots.clear()
                 lastExitHadSingleSendTap = false
             } else {
-                // Self-heal: still inside the previous note detail typing a comment.
                 val rollBackDraft = lastExitHadSingleSendTap && comments.isNotEmpty()
                 enterDetail()
                 if (rollBackDraft) comments.removeAt(comments.lastIndex)
@@ -105,9 +410,23 @@ class ListVisitTracker(
         if (a.action == "tap" && changed) {
             val x = a.x ?: return
             val y = a.y ?: return
+            if (isFilterToggle(x, y, stepText) || scriptSlot == LearnedCoordStore.Slots.FILTER_TOGGLE) {
+                if (majorChange) {
+                    pendingFilterToggleSpot = null
+                    pendingFilterToggleSlot = null
+                    screen = Screen.FILTERING
+                    panelConfirmed = true
+                    justScrolledList = false
+                    lastExitHadSingleSendTap = false
+                    currentFilterObservations.clear()
+                    currentFilterObservations[LearnedCoordStore.Slots.FILTER_TOGGLE] = Spot(x, y)
+                } else {
+                    pendingFilterToggleSpot = Spot(x, y)
+                    pendingFilterToggleSlot = scriptSlot
+                }
+                return
+            }
             if (y > CARD_MAX_Y && lastExitHadSingleSendTap) {
-                // Self-heal (run a88f383e #12->#15): 1st send tap only cleared focus and '<' only closed the sheet;
-                // tapping the bottom "说点什么…" bar proves we are still on the SAME note retrying the unsent draft.
                 if (comments.isNotEmpty()) comments.removeAt(comments.lastIndex)
                 enterDetail()
                 confirmedDetail = true
@@ -115,7 +434,7 @@ class ListVisitTracker(
                 lastExitHadSingleSendTap = false
                 return
             }
-            if (isCardSpot(x, y)) {
+            if (majorChange && isCardSpot(x, y)) {
                 rememberSpot(x, y)
                 justScrolledList = false
                 lastExitHadSingleSendTap = false
@@ -124,7 +443,68 @@ class ListVisitTracker(
         }
     }
 
-    private fun onDetail(a: Action, changed: Boolean) {
+    private fun onFiltering(
+        a: Action,
+        changed: Boolean,
+        majorChange: Boolean,
+        stepText: String,
+        fromScript: Boolean,
+        scriptSlot: String?,
+    ) {
+        when (a.action) {
+            "back" -> if (changed) {
+                screen = Screen.LIST
+                if (pendingFilterChips.isNotEmpty()) {
+                    autoOpenFilterAttempted = false
+                    panelConfirmed = false
+                    currentFilterObservations.clear()
+                }
+            }
+            "tap" -> {
+                val x = a.x ?: return
+                val y = a.y ?: return
+                val isCollapseAction = scriptSlot == LearnedCoordStore.Slots.FILTER_COLLAPSE ||
+                    isFilterCollapse(x, y, stepText) ||
+                    (isFilterToggle(x, y, stepText) && panelConfirmed)
+
+                if (!isCollapseAction && pendingFilterChips.isNotEmpty()) {
+                    val matched = matchFilterChip(x, y, stepText, scriptSlot)
+                    if (matched != null) {
+                        val (chip, explicit) = matched
+                        if (changed) panelConfirmed = true
+                        if (changed && (explicit || fromScript)) {
+                            currentFilterObservations[chip.slot] = Spot(x, y)
+                        }
+                        chipsDone += chip.dim
+                        return
+                    }
+                }
+                if (!majorChange) return
+                if (isCollapseAction) {
+                    if (isFilterToggle(x, y, stepText) && !panelConfirmed) return
+                    if (pendingFilterChips.isEmpty()) {
+                        filtersApplied = true
+                        currentFilterObservations[LearnedCoordStore.Slots.FILTER_COLLAPSE] = Spot(x, y)
+                        flushFilterObservations()
+                    } else {
+                        autoOpenFilterAttempted = false
+                        currentFilterObservations.clear()
+                    }
+                    panelConfirmed = false
+                    screen = Screen.LIST
+                }
+            }
+        }
+    }
+
+    private fun onDetail(
+        a: Action,
+        changed: Boolean,
+        majorChange: Boolean,
+        stepText: String,
+        fromScript: Boolean,
+        scriptSlot: String?,
+    ) {
         when (a.action) {
             "type" -> {
                 val t = a.text.trim()
@@ -133,6 +513,7 @@ class ListVisitTracker(
                     screen = Screen.SEARCHING
                     typedSearch = true
                     visitedSpots.clear()
+                    currentNoteObservations.clear()
                     return
                 }
                 recordCommentText(t)
@@ -140,39 +521,109 @@ class ListVisitTracker(
             "tap" -> {
                 val x = a.x ?: return
                 val y = a.y ?: return
-                if (y > CARD_MAX_Y) {
-                    // Bottom comment bar ("说点什么…")
+                if (albumState == AlbumState.PICKING_IMAGE) {
+                    val doneTapped = scriptSlot == LearnedCoordStore.Slots.ALBUM_DONE || isAlbumDone(x, y, stepText)
+                    val backTapped = isBackCorner(x, y, stepText)
+                    if (doneTapped) {
+                        if (majorChange) {
+                            albumState = AlbumState.ATTACHED
+                            openedCommentSheet = true
+                            confirmedDetail = true
+                            currentNoteObservations[LearnedCoordStore.Slots.ALBUM_DONE] = Spot(x, y)
+                        } else {
+                            // Tapped Done without returning to comment sheet (e.g. button still disabled because checkbox missed).
+                            albumChecked = false
+                        }
+                    } else if (backTapped && majorChange) {
+                        albumState = AlbumState.NONE
+                        albumChecked = false
+                        currentNoteObservations.remove(LearnedCoordStore.Slots.ALBUM_ICON)
+                        currentNoteObservations.remove(LearnedCoordStore.Slots.albumCheckbox(albumEmojiPos))
+                    } else if (changed && !albumChecked && isAlbumGridSpot(x, y, stepText)) {
+                        albumChecked = true
+                        currentNoteObservations[LearnedCoordStore.Slots.albumCheckbox(albumEmojiPos)] = Spot(x, y)
+                    }
+                    return
+                }
+                val albumIconTapped = albumState == AlbumState.NONE &&
+                    (openedCommentSheet || commentedInCurrentDetail) &&
+                    (scriptSlot == LearnedCoordStore.Slots.ALBUM_ICON || isAlbumIcon(x, y, stepText))
+                if (albumIconTapped) {
+                    confirmedDetail = true
+                    openedCommentSheet = true
+                    if (majorChange) {
+                        albumState = AlbumState.PICKING_IMAGE
+                        currentNoteObservations[LearnedCoordStore.Slots.ALBUM_ICON] = Spot(x, y)
+                    }
+                } else if (!openedCommentSheet && !commentedInCurrentDetail && x >= 850 && y in 520..800 && majorChange) {
+                    confirmedDetail = true
+                    openedVideoCommentDrawer = true
+                } else if (isBottomCommentBar(x, y, stepText) && majorChange) {
                     confirmedDetail = true
                     openedCommentSheet = true
                     sendTapsAfterType = 0
-                } else if (x >= SEND_BTN_MIN_X && y in SEND_BTN_MIN_Y..CARD_MAX_Y && (openedCommentSheet || commentedInCurrentDetail)) {
-                    // Red "发送" button on the half-screen comment sheet (BLE paste often takes 2 taps: focus then send)
-                    confirmedDetail = true
-                    sendTapsAfterType++
-                    if (sendTapsAfterType >= 2) openedCommentSheet = false
-                } else if (x <= BACK_CORNER_MAX_X && y <= BACK_CORNER_MAX_Y && changed) {
+                } else if ((scriptSlot == LearnedCoordStore.Slots.SEND_TEXT ||
+                        scriptSlot == LearnedCoordStore.Slots.SEND_ATTACHED ||
+                        isSendButton(x, y, stepText)) &&
+                    (openedCommentSheet || commentedInCurrentDetail)
+                ) {
+                    if (changed) {
+                        confirmedDetail = true
+                        sendTapsAfterType++
+                        if (majorChange || sendTapsAfterType >= 3) {
+                            if (majorChange) {
+                                commentSent = true
+                                val sendSlot = if (requiresAlbumEmoji && albumState == AlbumState.ATTACHED) {
+                                    LearnedCoordStore.Slots.SEND_ATTACHED
+                                } else {
+                                    LearnedCoordStore.Slots.SEND_TEXT
+                                }
+                                currentNoteObservations[sendSlot] = Spot(x, y)
+                            }
+                            openedCommentSheet = false
+                        }
+                    }
+                } else if ((scriptSlot == LearnedCoordStore.Slots.DETAIL_BACK || isBackCorner(x, y, stepText)) && changed) {
                     if (openedCommentSheet && sendTapsAfterType == 0) {
-                        // Tapping the upper backdrop before tapping Send only dismissed the input sheet.
                         openedCommentSheet = false
-                    } else {
+                    } else if (openedVideoCommentDrawer && majorChange) {
+                        openedVideoCommentDrawer = false
+                    } else if (majorChange) {
                         lastExitHadSingleSendTap = commentedInCurrentDetail && sendTapsAfterType == 1
+                        if (commentedInCurrentDetail && (commentSent || !lastExitHadSingleSendTap)) {
+                            currentNoteObservations[LearnedCoordStore.Slots.DETAIL_BACK] = Spot(x, y)
+                            flushNoteObservations()
+                        } else {
+                            currentNoteObservations.clear()
+                        }
                         screen = Screen.LIST
                     }
                 }
             }
             "back" -> if (changed) {
-                if (openedCommentSheet && sendTapsAfterType == 0) {
+                if (albumState == AlbumState.PICKING_IMAGE) {
+                    albumState = AlbumState.NONE
+                    albumChecked = false
+                    currentNoteObservations.remove(LearnedCoordStore.Slots.albumCheckbox(albumEmojiPos))
+                } else if (openedCommentSheet && sendTapsAfterType == 0) {
                     openedCommentSheet = false
-                } else {
+                } else if (openedVideoCommentDrawer && majorChange) {
+                    openedVideoCommentDrawer = false
+                } else if (majorChange) {
                     lastExitHadSingleSendTap = commentedInCurrentDetail && sendTapsAfterType == 1
+                    if (commentedInCurrentDetail && (commentSent || !lastExitHadSingleSendTap)) {
+                        flushNoteObservations()
+                    } else {
+                        currentNoteObservations.clear()
+                    }
                     screen = Screen.LIST
                 }
             }
             "swipe" -> if ((a.direction == "up" || a.direction == "down") && changed) {
                 detailSwipes++
                 if (!confirmedDetail && detailSwipes >= 2) {
-                    // Self-heal: previous tap was an in-list filter/chip rather than a detail page.
                     screen = Screen.LIST
+                    currentNoteObservations.clear()
                     shiftSpotsForListSwipe(a.direction)
                     pageScrolls++
                     justScrolledList = true
@@ -181,16 +632,123 @@ class ListVisitTracker(
         }
     }
 
+    private fun nearTrusted(slot: String, x: Int, y: Int, rx: Int = 55, ry: Int = 45): Boolean =
+        trustedSpot(slot)?.let { abs(it.x - x) <= rx && abs(it.y - y) <= ry } ?: false
+
     private fun isCardSpot(x: Int, y: Int): Boolean =
         x in CARD_MIN_X..CARD_MAX_X && y in CARD_MIN_Y..CARD_MAX_Y
 
-    /**
-     * Coords.swipePath("up") glides from y=0.72 to y=0.30 (Δy = -420 in 0..1000).
-     * Shifting visited spots instead of clearing all of them keeps residual half-cards at the top
-     * of the viewport locked while freeing the middle/lower viewport for newly revealed cards.
-     */
+    /** Strips long multi-step plan sentences so keywords inside later steps (e.g. 发送/收起) never pollute single-tap matching. */
+    private fun shortStepHint(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return ""
+        if (t.length > 36 && t.containsAny("然后", "最后", "再点", "依次", "；", "严禁")) return ""
+        return t
+    }
+
+    private fun isBackCorner(x: Int, y: Int, stepText: String): Boolean {
+        val hint = shortStepHint(stepText)
+        return nearTrusted(LearnedCoordStore.Slots.DETAIL_BACK, x, y) ||
+            (hint.containsAny("返回", "<", "back") && x <= 260 && y <= 220) ||
+            (x <= BACK_CORNER_MAX_X && y <= BACK_CORNER_MAX_Y)
+    }
+
+    private fun isFilterToggle(x: Int, y: Int, stepText: String): Boolean {
+        val hint = shortStepHint(stepText)
+        return nearTrusted(LearnedCoordStore.Slots.FILTER_TOGGLE, x, y) ||
+            (hint.containsAny("全部", "筛选", "filter") && x <= 320 && y <= 250) ||
+            (x in ALL_TAB_MIN_X..ALL_TAB_MAX_X && y in ALL_TAB_MIN_Y..ALL_TAB_MAX_Y)
+    }
+
+    private fun matchesFilterChipLabel(stepText: String): Boolean {
+        val hint = shortStepHint(stepText)
+        return hint.isNotBlank() && filterChips.any { hint.contains(it.label) }
+    }
+
+    private fun isFilterCollapse(x: Int, y: Int, stepText: String): Boolean {
+        val hint = shortStepHint(stepText)
+        if (hint.containsAny("收起", "collapse") && x >= 350 && y >= 450) return true
+        if (matchesFilterChipLabel(stepText)) return false
+        return nearTrusted(LearnedCoordStore.Slots.FILTER_COLLAPSE, x, y) ||
+            (x in FILTER_COLLAPSE_MIN_X..FILTER_COLLAPSE_MAX_X && y in FILTER_COLLAPSE_MIN_Y..FILTER_COLLAPSE_MAX_Y)
+    }
+
+    private fun isBottomCommentBar(x: Int, y: Int, stepText: String): Boolean {
+        val hint = shortStepHint(stepText)
+        return (y > CARD_MAX_Y && x <= COMMENT_BAR_MAX_X) ||
+            (hint.containsAny("说点什么", "评论框", "comment") && y >= 820 && x <= 700)
+    }
+
+    private fun isAlbumIcon(x: Int, y: Int, stepText: String): Boolean {
+        val hint = shortStepHint(stepText)
+        return nearTrusted(LearnedCoordStore.Slots.ALBUM_ICON, x, y) ||
+            (hint.containsAny("相册", "图片", "album", "image", "photo") && x in 40..500 && y in 300..930) ||
+            (x in ALBUM_ICON_MIN_X..ALBUM_ICON_MAX_X && y in ALBUM_ICON_MIN_Y..ALBUM_ICON_MAX_Y)
+    }
+
+    private fun isAlbumDone(x: Int, y: Int, stepText: String): Boolean {
+        val hint = shortStepHint(stepText)
+        return nearTrusted(LearnedCoordStore.Slots.ALBUM_DONE, x, y) ||
+            (hint.containsAny("完成", "done") && x >= 600 && y >= 820) ||
+            (x in ALBUM_DONE_MIN_X..ALBUM_DONE_MAX_X && y in ALBUM_DONE_MIN_Y..ALBUM_DONE_MAX_Y)
+    }
+
+    private fun isAlbumGridSpot(x: Int, y: Int, stepText: String): Boolean {
+        val hint = shortStepHint(stepText)
+        if (hint.containsAny("发送", "send") && x >= SEND_BTN_MIN_X) return false
+        if (isBackCorner(x, y, stepText) || isAlbumDone(x, y, stepText)) return false
+        if (y > CARD_MAX_Y && x <= COMMENT_BAR_MAX_X) return false
+        return y in 85..895
+    }
+
+    private fun isSendButton(x: Int, y: Int, stepText: String): Boolean {
+        val hint = shortStepHint(stepText)
+        return nearTrusted(LearnedCoordStore.Slots.SEND_ATTACHED, x, y) ||
+            nearTrusted(LearnedCoordStore.Slots.SEND_TEXT, x, y) ||
+            (hint.containsAny("发送", "send") && x >= 600 && y in 250..930) ||
+            (x >= SEND_BTN_MIN_X && y in SEND_BTN_MIN_Y..CARD_MAX_Y)
+    }
+
+    private fun matchFilterChip(
+        x: Int,
+        y: Int,
+        stepText: String,
+        scriptSlot: String?,
+    ): Pair<FilterChip, Boolean>? {
+        val pending = pendingFilterChips
+        if (scriptSlot != null) {
+            pending.firstOrNull { it.slot == scriptSlot }?.let { return it to true }
+            filterChips.firstOrNull { it.slot == scriptSlot }?.let { return it to true }
+        }
+        val hint = shortStepHint(stepText)
+        if (hint.isNotBlank()) {
+            pending.firstOrNull { hint.contains(it.label) }?.let { return it to true }
+            filterChips.firstOrNull { hint.contains(it.label) }?.let { return it to true }
+        }
+        pending.firstOrNull { nearTrusted(it.slot, x, y, rx = 85, ry = 35) }?.let { return it to true }
+        filterChips.firstOrNull { nearTrusted(it.slot, x, y, rx = 85, ry = 35) }?.let { return it to true }
+        if (y in FILTER_PANEL_MIN_Y..FILTER_PANEL_MAX_Y && pending.isNotEmpty() && !hint.containsAny("收起", "collapse")) {
+            return pending.first() to false
+        }
+        return null
+    }
+
+    private fun flushFilterObservations() {
+        currentFilterObservations.forEach { (slot, spot) ->
+            confirmedRunObservations.getOrPut(slot) { mutableListOf() }.add(spot)
+        }
+        currentFilterObservations.clear()
+    }
+
+    private fun flushNoteObservations() {
+        currentNoteObservations.forEach { (slot, spot) ->
+            confirmedRunObservations.getOrPut(slot) { mutableListOf() }.add(spot)
+        }
+        currentNoteObservations.clear()
+    }
+
     private fun shiftSpotsForListSwipe(direction: String) {
-        val dy = if (direction == "up") -SWIPE_SHIFT_Y else SWIPE_SHIFT_Y
+        val dy = if (direction == "up") -swipeShiftY else swipeShiftY
         val shifted = visitedSpots.mapNotNull { s ->
             val ny = s.y + dy
             if (ny in LIST_VISIBLE_MIN_Y..CARD_MAX_Y) Spot(s.x, ny) else null
@@ -208,8 +766,14 @@ class ListVisitTracker(
         commentedInCurrentDetail = false
         confirmedDetail = false
         openedCommentSheet = false
+        albumState = AlbumState.NONE
+        albumChecked = false
+        commentSent = false
+        openedVideoCommentDrawer = false
+        detailBackWarned = false
         sendTapsAfterType = 0
         detailSwipes = 0
+        currentNoteObservations.clear()
     }
 
     private fun recordCommentText(raw: String) {
@@ -228,27 +792,105 @@ class ListVisitTracker(
 
     /**
      * Checks a proposed action [next] before sending it to the board.
-     * Blocks:
-     * - Re-opening an already-visited card (including shifted residual top cards after `SWIPE_UP`) on [Screen.LIST].
-     * - Opening extra cards after reaching [targetCount] on [Screen.LIST].
-     * - Tapping the bottom comment bar (`y > CARD_MAX_Y`) a second time on the same note in [Screen.DETAIL] after sending.
+     * Parameter [stepText] gives extra semantic context when distinguishing album selection from accidental sends.
      */
-    fun guard(next: Action): String? {
+    fun guard(next: Action, stepText: String = ""): String? {
+        if (screen == Screen.FILTERING) {
+            if (next.action == "swipe") {
+                return "${FILTER_CLOSE_PREFIX}The search filter panel is currently open and does not scroll. " +
+                    "Tap the '^ 收起' button at the bottom-right of the filter panel first to return to the note list!"
+            }
+            val pending = pendingFilterChips
+            if (pending.isNotEmpty() && next.action == "tap") {
+                val tx = next.x
+                val ty = next.y
+                if (tx != null && ty != null &&
+                    (isFilterCollapse(tx, ty, stepText) || (panelConfirmed && isFilterToggle(tx, ty, stepText)))
+                ) {
+                    return "${FILTER_CHIPS_PREFIX}Do NOT collapse the filter panel yet! Still to select: ${pending.joinToString()}. " +
+                        "Tap the first pending option「${pending.first().label}」on the screenshot now."
+                }
+            }
+            return null
+        }
+
+        if (screen == Screen.DETAIL && next.action == "type" && commentedInCurrentDetail) {
+            return if (requiresAlbumEmoji && albumState != AlbumState.ATTACHED) {
+                "${DUP_TYPE_PREFIX}Comment text is ALREADY typed on this note! Never TYPE a second time. " +
+                    "Locate and tap the image/album icon on the bottom-left input toolbar to attach custom album image #$albumEmojiPos now!"
+            } else {
+                "${DUP_TYPE_PREFIX}Comment text is ALREADY typed on this note! Never TYPE a second time. " +
+                    "Tap the red '发送' Send button on the current screenshot, or if already sent tap the top-left '<' back arrow."
+            }
+        }
+
+        if (screen == Screen.LIST && hasFilterTask && !filtersApplied && next.action == "swipe") {
+            return "${FILTER_OPEN_PREFIX}Search filters are NOT applied yet! " +
+                "Locate and tap top-left '全部 ≡' on the screenshot first to apply filters."
+        }
+
+        if (next.action == "open" && isInAppFlow()) {
+            return "${NO_REOPEN_PREFIX}Already inside Xiaohongshu search flow! Do NOT reopen the app (OPEN would reset applied filters). " +
+                "Stay on the current screen, select an unvisited note card or swipe up."
+        }
+
         if (next.action != "tap") return null
         val x = next.x ?: return null
         val y = next.y ?: return null
 
         if (screen == Screen.DETAIL) {
-            if (y > CARD_MAX_Y && commentedInCurrentDetail && sendTapsAfterType >= 1) {
+            if (openedCommentSheet && !commentedInCurrentDetail && aiCommentPrompt.isNotBlank() &&
+                (isAlbumIcon(x, y, stepText) || isSendButton(x, y, stepText))
+            ) {
+                return "${NEED_TYPE_PREFIX}Type 1 AI-generated comment matching「$aiCommentPrompt」into the open comment box BEFORE picking an image or tapping Send!"
+            }
+            if (requiresAlbumEmoji && albumState == AlbumState.PICKING_IMAGE) {
+                if (albumChecked) {
+                    if (!isAlbumDone(x, y, stepText) && !isBackCorner(x, y, stepText)) {
+                        return "${ALBUM_DONE_REQUIRED_PREFIX}Image #$albumEmojiPos is already selected (only 1 image allowed). " +
+                            "Do NOT select another thumbnail! Tap the red '完成(1)' button at the bottom-right now."
+                    }
+                } else if (isBlockedTapInAlbumPicker(x, y, stepText)) {
+                    return "${ALBUM_REQUIRED_PREFIX}You are on the album grid: finish choosing image #$albumEmojiPos first! " +
+                        "Tap the top-right checkbox circle of image #$albumEmojiPos on screen, then tap red '完成(1)' at bottom-right."
+                }
+            }
+            if (!hasContentFilter && !commentedInCurrentDetail && !openedCommentSheet &&
+                !detailBackWarned && albumState == AlbumState.NONE && isBackCorner(x, y, stepText)
+            ) {
+                return "${NEED_COMMENT_BEFORE_BACK_PREFIX}You opened a note without keyword filters and have not commented yet! " +
+                    "Locate and tap the bottom '说点什么…' comment bar to comment (only tap '<' again if this is an ad or live stream)."
+            }
+            if (requiresAlbumEmoji && (openedCommentSheet || commentedInCurrentDetail) &&
+                albumState == AlbumState.NONE && isSendButton(x, y, stepText) && !isAlbumIcon(x, y, stepText)
+            ) {
+                return "${ALBUM_REQUIRED_PREFIX}Custom album image #$albumEmojiPos is REQUIRED for every comment! " +
+                    "Do NOT tap Send yet. Locate and tap the image/album icon on the input toolbar first!"
+            }
+            if (isBottomCommentBar(x, y, stepText) && commentedInCurrentDetail && sendTapsAfterType >= 1) {
                 return "${SAME_NOTE_PREFIX}You already typed and tapped Send on this note. " +
                     "Never open the bottom comment bar a second time on the same note! " +
-                    "If the red Send button is still visible on the half-screen sheet, tap Send (~891, 661); " +
-                    "if the sheet already closed, tap the top-left '<' back arrow (52, 70) immediately to return to the list."
+                    "If the red '发送' button is still visible on screen, tap it; " +
+                    "if the comment sheet already closed, tap the top-left '<' back arrow immediately to return to the list."
             }
             return null
         }
 
         if (screen != Screen.LIST) return null
+        if (hasFilterTask && !filtersApplied && isCardSpot(x, y)) {
+            return "${FILTER_OPEN_PREFIX}Search filters are NOT applied yet! " +
+                "Do NOT open notes before applying filters. Locate and tap top-left '全部 ≡' now."
+        }
+        if (filtersApplied && hasFilterTask && isFilterToggle(x, y, stepText)) {
+            return "${FILTER_DONE_PREFIX}Search filters are ALREADY applied and collapsed! " +
+                "Do NOT tap '全部 ≡' again. Open an unvisited note card below or execute SWIPE_UP to scroll the list."
+        }
+        if ((filtersApplied || visitedSpots.isNotEmpty() || justScrolledList) &&
+            x > ALL_TAB_MAX_X && y in LIST_TOP_TAB_MIN_Y..LIST_TOP_TAB_MAX_Y
+        ) {
+            return "${LIST_TOP_TAB_PREFIX}Do NOT tap top category tabs (用户/商品/图片/视频/问点点) on the search results page! " +
+                "Tap a regular note card below (y >= 250) or execute SWIPE_UP to browse more notes."
+        }
         if (y !in CARD_MIN_Y..CARD_MAX_Y || x !in CARD_MIN_X..CARD_MAX_X) return null
         if (isTargetReached) {
             return "$TARGET_PREFIX$completedCount/$targetCount comments are already completed. " +
@@ -260,12 +902,49 @@ class ListVisitTracker(
             "tap a fully visible unvisited note card further down (y >= 250) or execute SWIPE_UP to gently scroll for new notes."
     }
 
+    private fun isBlockedTapInAlbumPicker(x: Int, y: Int, stepText: String): Boolean {
+        if (isAlbumDone(x, y, stepText)) return false
+        if (isBottomCommentBar(x, y, stepText)) return true
+        val hint = shortStepHint(stepText)
+        if (x >= SEND_BTN_MIN_X && hint.containsAny("发送", "send")) return true
+        if (hint.isBlank() && x in SEND_BTN_MIN_X..PICKING_SEND_ZONE_MAX_X && y in SEND_BTN_MIN_Y..PICKING_SEND_ZONE_MAX_Y) {
+            return true
+        }
+        return false
+    }
+
     /** Stronger second-round rejection message when the model repeats a blocked tap. */
     fun insist(previousReason: String): String = when {
         previousReason.startsWith(TARGET_PREFIX) ->
             "${TARGET_PREFIX}You already finished $completedCount/$targetCount comments. Reply with DONE immediately."
         previousReason.startsWith(SAME_NOTE_PREFIX) ->
-            "${SAME_NOTE_PREFIX}Do NOT comment twice on this note. Tap the top-left '<' back button (x=52, y=70) right now to exit to the list."
+            "${SAME_NOTE_PREFIX}Do NOT comment twice on this note. Locate and tap the top-left '<' back arrow right now to exit to the list."
+        previousReason.startsWith(DUP_TYPE_PREFIX) ->
+            if (requiresAlbumEmoji && albumState != AlbumState.ATTACHED) {
+                "${DUP_TYPE_PREFIX}Never TYPE twice. Locate and tap the image/album icon on the bottom-left toolbar right now!"
+            } else {
+                "${DUP_TYPE_PREFIX}Never TYPE twice. Locate and tap the red '发送' button right now!"
+            }
+        previousReason.startsWith(ALBUM_REQUIRED_PREFIX) ->
+            "${ALBUM_REQUIRED_PREFIX}Do NOT send text-only! Follow the visual album steps: album icon -> checkbox of image #$albumEmojiPos -> red '完成(1)' -> red '发送'!"
+        previousReason.startsWith(ALBUM_DONE_REQUIRED_PREFIX) ->
+            "${ALBUM_DONE_REQUIRED_PREFIX}Only 1 image is allowed! Do NOT tap more thumbnails — tap the red '完成(1)' button at the bottom-right now!"
+        previousReason.startsWith(NEED_COMMENT_BEFORE_BACK_PREFIX) ->
+            "${NEED_COMMENT_BEFORE_BACK_PREFIX}Do NOT skip uncommented notes! Tap the bottom '说点什么…' box to leave 1 comment now!"
+        previousReason.startsWith(FILTER_CHIPS_PREFIX) ->
+            "${FILTER_CHIPS_PREFIX}Select the remaining filter options on screen first: ${pendingFilterChips.joinToString()}."
+        previousReason.startsWith(FILTER_CLOSE_PREFIX) ->
+            "${FILTER_CLOSE_PREFIX}Locate and tap '^ 收起' at the bottom-right of the filter panel right now."
+        previousReason.startsWith(FILTER_DONE_PREFIX) ->
+            "${FILTER_DONE_PREFIX}Filters are already set. Open a note card below or reply with SWIPE_UP right now."
+        previousReason.startsWith(FILTER_OPEN_PREFIX) ->
+            "${FILTER_OPEN_PREFIX}Locate and tap top-left '全部 ≡' right now to open the filter panel."
+        previousReason.startsWith(NEED_TYPE_PREFIX) ->
+            "${NEED_TYPE_PREFIX}Use TYPE right now to enter 1 comment matching「$aiCommentPrompt」."
+        previousReason.startsWith(NO_REOPEN_PREFIX) ->
+            "${NO_REOPEN_PREFIX}Do NOT call OPEN! Select an unvisited note card below (y >= 250) or SWIPE_UP."
+        previousReason.startsWith(LIST_TOP_TAB_PREFIX) ->
+            "${LIST_TOP_TAB_PREFIX}Stay on the 全部 notes feed! Tap a note card below (y >= 250) or SWIPE_UP."
         else ->
             "${REVISIT_PREFIX}You tried to tap an already-visited card a second time (${visitedSpots.joinToString()}). " +
                 "Tap a different fully visible unvisited card below or reply with SWIPE_UP right now."
@@ -281,15 +960,58 @@ class ListVisitTracker(
             } else if (completedCount > 0) {
                 append("\n- 当前评论进度：已完成 ").append(completedCount).append(" 条")
             }
-            if (screen == Screen.DETAIL && commentedInCurrentDetail && sendTapsAfterType >= 1) {
-                append("\n- 【本篇状态】：本篇笔记已输入评论并点击过发送！若半屏评论框和右侧红色「发送」按钮仍在屏幕上，请再点 1 次红色「发送」；若半屏评论框已收起，请立即点左上角 `<` (52, 70) 返回列表，严禁再点底部「说点什么…」发第二条！")
+            if (screen == Screen.FILTERING) {
+                val pending = pendingFilterChips
+                if (pending.isNotEmpty()) {
+                    val done = filterChips.filter { it.dim in chipsDone }
+                    append("\n- 【当前处于「全部 ≡」筛选面板内】：每一步**只点 1 个**待选项，按顺序从当前截图中视觉定位点选，选完之前严禁点「^ 收起」，严禁 SWIPE_UP！")
+                    if (done.isNotEmpty()) append("\n- 已点选完成：").append(done.joinToString("、") { "${it.dim}=${it.label}" })
+                    append("\n- 待点选（按顺序）：").append(pending.joinToString("；") { "${it.dim}=${it.label}" })
+                    append("\n- 【本步只做】：请在当前截图中定位并点击 ${pending.first().dim} 下的「${pending.first().label}」按钮")
+                } else {
+                    append("\n- 【当前处于「全部 ≡」筛选面板内】：全部筛选项已点选完成！请在当前截图中定位并点击面板右下角「^ 收起」按钮返回列表，严禁 SWIPE_UP！")
+                }
+            } else if (hasFilterTask && !filtersApplied && visitedSpots.isEmpty()) {
+                append("\n- 【当前待办（仅此一步）】：筛选条件尚未设置！这一步**只执行 1 次 TAP，在当前截图中定位并点击左上角「全部 ≡」** 展开筛选面板，不要输出计划或做其他动作！")
+            } else if (hasFilterTask && filtersApplied) {
+                append("\n- 【筛选状态】：小红书筛选条件已全部设置并收起完成！严禁再次点击顶部「全部 ≡」展开筛选面板，请直接点击下方未访问普通笔记或执行 SWIPE_UP。")
+            }
+            if (screen == Screen.DETAIL && albumState == AlbumState.PICKING_IMAGE) {
+                if (albumChecked) {
+                    append("\n- 【相册选图已完成（仅支持 1 张，严禁多选！）】：你已勾选第 $albumEmojiPos 张图片，本步**只点击屏幕右下角红色「完成(1)」按钮**回到评论浮层，严禁再点其他缩略图！")
+                } else {
+                    append("\n- 【相册选图必做（仅支持 1 张）】：当前正在相册页，请在当前截图中定位第 $albumEmojiPos 张缩略图右上角空心圆圈 ○ 并点击 1 次勾选出红色「1」，随后立即点击右下角红色「完成(1)」按钮！")
+                }
+            } else if (screen == Screen.DETAIL && !commentedInCurrentDetail && !openedCommentSheet && !isTargetReached) {
+                if (!hasContentFilter) {
+                    append("\n- 【当前在笔记详情页（尚未评论）】：无关键词过滤限制，请立即点击底部「说点什么…」输入框准备评论（视频笔记可先短暂观看暂停再点评论），严禁未评论直接点左上角 `<` 返回！")
+                } else {
+                    append("\n- 【当前在笔记详情页（尚未评论）】：请核对标题/作者/话题是否满足过滤规则；满足则立即点击底部「说点什么…」开始评论，不符才点左上角 `<` 跳过。")
+                }
+            } else if (screen == Screen.DETAIL && commentedInCurrentDetail) {
+                if (requiresAlbumEmoji && albumState == AlbumState.NONE) {
+                    append("\n- 【本篇必做（文字已输完，严禁再次 TYPE）】：本篇已输入文字，尚缺自定义相册图片 #$albumEmojiPos！请在当前截图中定位并点击输入框工具栏左侧「图片/相册」图标选图，选完图之前严禁点红色「发送」！")
+                } else if (sendTapsAfterType == 0 && requiresAlbumEmoji && albumState == AlbumState.ATTACHED) {
+                    append("\n- 【本篇必做（文字与相册图片已就绪，严禁再次 TYPE）】：请在当前截图中定位并立即点击右侧红色「发送」按钮提交评论！")
+                } else if (sendTapsAfterType == 0) {
+                    append("\n- 【本篇必做（文字已输完，严禁再次 TYPE）】：请在当前截图中定位并立即点击右侧红色「发送」按钮提交评论！")
+                } else {
+                    append("\n- 【本篇状态】：本篇笔记已输入评论并点击过发送！若半屏评论浮层和右侧红色「发送」按钮仍在屏幕上，请在当前截图中定位并再点 1 次红色「发送」；若半屏评论浮层已收起，请立即点屏幕左上角 `<` 返回箭头回到列表，严禁再点底部「说点什么…」发第二条！")
+                }
+            } else if (screen == Screen.DETAIL && openedCommentSheet && !commentedInCurrentDetail && aiCommentPrompt.isNotBlank()) {
+                append("\n- 【本篇待输评论（AI生成）】：评论输入框已打开，请立即输出 TYPE，结合当前笔记画面与正文按「")
+                    .append(aiCommentPrompt).append("」拟定并输入 1 条评论！")
             }
             if (isTargetReached) {
                 append("\n- 【已达目标条数】：累计评论已达标！若半屏评论浮层已收起，请立即输出 DONE（或先点左上角 `<` 返回列表后立即输出 DONE）结束并汇总结果，严禁再点开新的笔记卡片！")
             } else {
-                nextComment()?.let { next ->
+                val next = nextComment()
+                if (next != null) {
                     val idx = (completedCount % commentPool.size) + 1
                     append("\n- 下一篇笔记评论请轮换使用话术 #").append(idx).append("：「").append(next).append("」")
+                } else if (aiCommentPrompt.isNotBlank()) {
+                    append("\n- 下一篇笔记评论要求（AI实时生成）：请结合当前笔记画面与正文细节，按提示词「")
+                        .append(aiCommentPrompt).append("」现场拟定 1 条贴合评论")
                 }
             }
             if (visitedSpots.isNotEmpty()) {
@@ -302,6 +1024,9 @@ class ListVisitTracker(
         }
     }
 
+    private fun String.containsAny(vararg needles: String): Boolean =
+        needles.any { this.contains(it, ignoreCase = true) }
+
     companion object {
         const val CARD_MIN_X = 35
         const val CARD_MAX_X = 900
@@ -309,28 +1034,97 @@ class ListVisitTracker(
         const val CARD_MAX_Y = 905
         const val CARD_RADIUS_X = 150
         const val CARD_RADIUS_Y = 135
-        const val SWIPE_SHIFT_Y = 420
+        const val DEFAULT_SWIPE_SHIFT_Y = 420
+        const val GENTLE_SWIPE_SHIFT_Y = 260
         private const val LIST_VISIBLE_MIN_Y = 130
+        private const val LIST_TOP_TAB_MIN_Y = 95
+        private const val LIST_TOP_TAB_MAX_Y = 165
         private const val SEARCH_BAR_MAX_Y = 174
-        private const val BACK_CORNER_MAX_X = 145
-        private const val BACK_CORNER_MAX_Y = 145
-        private const val SEND_BTN_MIN_X = 780
-        private const val SEND_BTN_MIN_Y = 520
+        private const val BACK_CORNER_MAX_X = 180
+        private const val BACK_CORNER_MAX_Y = 160
+        private const val SEND_BTN_MIN_X = 720
+        private const val SEND_BTN_MIN_Y = 250
+        private const val COMMENT_BAR_MAX_X = 620
+        private const val ALBUM_ICON_MIN_X = 60
+        private const val ALBUM_ICON_MAX_X = 420
+        private const val ALBUM_ICON_MIN_Y = 320
+        private const val ALBUM_ICON_MAX_Y = 905
+        private const val ALBUM_DONE_MIN_X = 680
+        private const val ALBUM_DONE_MAX_X = 990
+        private const val ALBUM_DONE_MIN_Y = 850
+        private const val ALBUM_DONE_MAX_Y = 995
+        private const val ALL_TAB_MIN_X = 15
+        private const val ALL_TAB_MAX_X = 260
+        private const val ALL_TAB_MIN_Y = 75
+        private const val ALL_TAB_MAX_Y = 200
+        private const val FILTER_PANEL_MIN_Y = 150
+        private const val FILTER_PANEL_MAX_Y = 680
+        private const val FILTER_COLLAPSE_MIN_X = 620
+        private const val FILTER_COLLAPSE_MAX_X = 990
+        private const val FILTER_COLLAPSE_MIN_Y = 660
+        private const val FILTER_COLLAPSE_MAX_Y = 800
         private const val IME_CONFIRM_MIN_X = 820
         private const val IME_CONFIRM_MIN_Y = 850
+        private const val PICKING_SEND_ZONE_MAX_X = 915
+        private const val PICKING_SEND_ZONE_MAX_Y = 700
+
+        private val FOCUS_DISMISS_TOLERANT_SLOTS = setOf(
+            LearnedCoordStore.Slots.FILTER_TOGGLE,
+            LearnedCoordStore.Slots.ALBUM_ICON,
+            LearnedCoordStore.Slots.SEND_TEXT,
+            LearnedCoordStore.Slots.SEND_ATTACHED,
+        )
 
         const val REVISIT_PREFIX = "Not done: card near "
         const val TARGET_PREFIX = "Not done: target reached — "
         const val SAME_NOTE_PREFIX = "Not done: already commented on this note — "
+        const val DUP_TYPE_PREFIX = "Not done: comment already typed — "
+        const val ALBUM_REQUIRED_PREFIX = "Not done: album emoji image required — "
+        const val ALBUM_DONE_REQUIRED_PREFIX = "Not done: album image already selected (max 1) — "
+        const val NEED_COMMENT_BEFORE_BACK_PREFIX = "Not done: note not commented yet — "
+        const val FILTER_CLOSE_PREFIX = "Not done: filter panel open — "
+        const val FILTER_DONE_PREFIX = "Not done: filters already applied — "
+        const val FILTER_CHIPS_PREFIX = "Not done: filter options pending — "
+        const val FILTER_OPEN_PREFIX = "Not done: search filters not applied yet — "
+        const val NEED_TYPE_PREFIX = "Not done: comment text not typed yet — "
+        const val LIST_TOP_TAB_PREFIX = "Not done: list top tab bar — "
+        const val NO_REOPEN_PREFIX = "Not done: already inside target app — "
 
         private val KEYWORD_REGEX = Regex("""(?m)^-\s*(?:搜索关键字|Search Keyword)[：:]\s*(.+)$""")
         private val TARGET_REGEX = Regex("""(?m)^-\s*(?:目标评论条数|Target Comments?)[：:]\s*(\d+)""")
+        private val AI_PROMPT_REGEX = Regex("""(?m)^-\s*(?:AI 评论生成提示词|AI Comment Prompt)[：:]\s*(.+)$""")
+        private val FILTER_TASK_REGEX = Regex("""(?m)^-\s*(?:小红书搜索筛选|XHS Search Filters?)[：:]\s*(?!默认|Default)\S+""")
+        private val CONTENT_FILTER_REGEX = Regex("""(?m)^-\s*(?:笔记与账号过滤|Note & Account Filter)[：:]\s*(?!无额外|None)\S+""")
+        private val FILTER_ITEMS_REGEX = Regex("""依次点选[：:](.+?)，然后""")
+        private val ALBUM_POS_REGEX = Regex("""(?m)^-\s*(?:表情附加|Emoji Attachment)[：:].*(?:第\s*(\d+)\s*张|image\s*#(\d+))""")
         private val COMMENT_ITEM_REGEX = Regex("""^\s*\d+\.\s+(.+)$""")
 
-        /** Parses target count, search keyword, and comment pool from a rendered preset goal. */
-        fun forPresetGoal(goal: String): ListVisitTracker {
+        /** Infers a stable intent key when the caller did not supply one explicitly. */
+        fun inferIntentKey(goal: String): String = when {
+            goal.contains("小红书搜索留痕") || goal.contains("XHS Search & Comment") || goal.contains("小红书") ->
+                "xhs_search_comment"
+            else -> ""
+        }
+
+        /** Parses target count, search keyword, filter flag, album emoji config, AI prompt, and comment pool from a rendered preset goal. */
+        fun forPresetGoal(
+            goal: String,
+            coordStore: LearnedCoordStore? = null,
+            coordIntentKey: String = "",
+        ): ListVisitTracker {
             val keyword = KEYWORD_REGEX.find(goal)?.groupValues?.get(1)?.trim().orEmpty()
             val target = TARGET_REGEX.find(goal)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val aiPrompt = AI_PROMPT_REGEX.find(goal)?.groupValues?.get(1)?.trim().orEmpty()
+            val chips = FILTER_ITEMS_REGEX.find(goal)?.groupValues?.get(1).orEmpty()
+                .split("、")
+                .mapNotNull { item ->
+                    val kv = item.trim().split("=", limit = 2)
+                    if (kv.size == 2) FilterChip(kv[0].trim(), kv[1].trim()) else null
+                }
+            val hasFilter = FILTER_TASK_REGEX.containsMatchIn(goal)
+            val hasContentFilter = CONTENT_FILTER_REGEX.containsMatchIn(goal)
+            val albumMatch = ALBUM_POS_REGEX.find(goal)
+            val albumPos = albumMatch?.let { m -> (m.groupValues[1].ifEmpty { m.groupValues[2] }).toIntOrNull() }
             val lines = goal.lines()
             val poolHeaderIdx = lines.indexOfFirst {
                 it.contains("评论话术池") || it.contains("Comment Pool", ignoreCase = true)
@@ -346,6 +1140,16 @@ class ListVisitTracker(
                 targetCount = target,
                 commentPool = pool,
                 searchKeyword = keyword,
+                aiCommentPrompt = aiPrompt,
+                hasFilterTask = hasFilter,
+                hasContentFilter = hasContentFilter,
+                requiresAlbumEmoji = albumPos != null,
+                albumEmojiPos = albumPos ?: 1,
+                filterChips = chips,
+                scriptedFlow = true,
+                coordStore = coordStore,
+                coordIntentKey = coordIntentKey.ifBlank { inferIntentKey(goal) },
+                swipeShiftY = GENTLE_SWIPE_SHIFT_Y,
             )
         }
     }

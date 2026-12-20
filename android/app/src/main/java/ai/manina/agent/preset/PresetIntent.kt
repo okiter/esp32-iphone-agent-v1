@@ -56,9 +56,16 @@ data class ParamSpec(
     val min: Int? = null,
     val max: Int? = null,
     val choices: List<ParamChoice> = emptyList(),
+    val group: String = "",
+    val visibleWhenKey: String? = null,
+    val visibleWhenValue: String? = null,
+    val uiStyle: String = "",
 ) {
     fun label(zh: Boolean): String = if (zh) labelZh else labelEn
     fun hint(zh: Boolean): String = if (zh) hintZh else hintEn
+
+    fun isVisible(values: Map<String, String>): Boolean =
+        visibleWhenKey == null || (values[visibleWhenKey] ?: "") == (visibleWhenValue ?: "")
 
     fun toJson(): JSONObject = JSONObject()
         .put("key", key)
@@ -72,9 +79,14 @@ data class ParamSpec(
         .put("min", min)
         .put("max", max)
         .put("choices", JSONArray().apply { choices.forEach { put(it.toJson()) } })
+        .put("group", group)
+        .put("visibleWhenKey", visibleWhenKey)
+        .put("visibleWhenValue", visibleWhenValue)
+        .put("uiStyle", uiStyle)
 
     companion object {
         fun fromJson(o: JSONObject): ParamSpec {
+            fun optStr(k: String): String? = if (o.isNull(k)) null else o.optString(k).ifEmpty { null }
             val arr = o.optJSONArray("choices")
             val choiceList = (0 until (arr?.length() ?: 0)).map { ParamChoice.fromJson(arr!!.getJSONObject(it)) }
             return ParamSpec(
@@ -89,6 +101,10 @@ data class ParamSpec(
                 min = if (o.has("min") && !o.isNull("min")) o.optInt("min") else null,
                 max = if (o.has("max") && !o.isNull("max")) o.optInt("max") else null,
                 choices = choiceList,
+                group = o.optString("group"),
+                visibleWhenKey = optStr("visibleWhenKey"),
+                visibleWhenValue = optStr("visibleWhenValue"),
+                uiStyle = o.optString("uiStyle"),
             )
         }
     }

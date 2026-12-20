@@ -79,8 +79,14 @@ class RunLoop(
     private val pacer: HumanPacer? = null,
     /** Go Home before step 1; false when the caller already launched the target app from the foreground. */
     private val startHome: Boolean = true,
+    /** Device-local learned coordinate store for adaptive shortcut acceleration across completed runs. */
+    private val coordStore: LearnedCoordStore? = null,
+    /** Stable intent key scoping learned coordinates per device + resolution + intent. */
+    private val coordIntentKey: String = "",
     /** Runtime memory ledger & anti-revisit guard for multi-item list-detail preset loops; auto-enabled with [pacer]. */
-    internal val listTracker: ListVisitTracker? = if (pacer != null) ListVisitTracker.forPresetGoal(goal) else null,
+    internal val listTracker: ListVisitTracker? = if (pacer != null) {
+        ListVisitTracker.forPresetGoal(goal, coordStore = coordStore, coordIntentKey = coordIntentKey)
+    } else null,
 ) {
     companion object {
         const val DEFAULT_MAX_STEPS = 100
@@ -129,6 +135,12 @@ class RunLoop(
     private var last: Shot? = null
     private var cur: Shot? = null
     private var action: Action? = null
+    private var actionStepText = ""
+    private var actionFromScript = false
+    private var actionScriptSlot: String? = null
+    private var pendingScriptSlot: String? = null
+    private var unresolvedBlockWaits = 0
+    private var consecutiveUnsureRetries = 0
     private var same = 0
     /** Clock lines (ClockLine.kt) already set in this run. */
     private val clockLines = mutableSetOf<String>()
@@ -199,6 +211,7 @@ class RunLoop(
         }
         recorder?.close()
         notes?.keepLessons(state.status == "done")
+        listTracker?.onRunFinished(state.status == "done")
         return state
     }
 
@@ -305,7 +318,16 @@ class RunLoop(
         }
     }
 
-    private fun record(a: Action) { action = a; retried = false }
+    private fun record(a: Action, stepHint: String = "", fromScript: Boolean = false, scriptSlot: String? = null) {
+        action = a
+        actionStepText = stepHint
+        actionFromScript = fromScript
+        actionScriptSlot = scriptSlot
+        retried = false
+    }
+
+    private fun semanticHint(res: ActResult): String =
+        if (res.step == "script") res.text else "${res.step} ${res.text}".trim()
 
     /** The last step with a frame learns whether the screen changed after it. */
     private fun markChanged(changed: Boolean) {
@@ -324,6 +346,7 @@ class RunLoop(
         val still = settled.also { settled = null }
         val s = takeSteering() ?: still ?: clock.frame { phone.shot() }
         cur = s
+        listTracker?.bindScreen(if (s.frameW > 0) s.frameW else s.width, if (s.frameH > 0) s.frameH else s.height)
         trace(n, s)
         takeRecords()
         val a = action
@@ -331,14 +354,21 @@ class RunLoop(
         moveChanged = true
         if (last != null && a != null) {
             val changed = Shot.changed(last!!.gray, s.gray)
+            val major = changed && Shot.majorChange(last!!.gray, s.gray)
             same = if (changed) 0 else same + 1
             history += historyLine(a, changed)
             if (a.action == "swipe") Feed.reached(lines, seenLines)?.let { history[history.lastIndex] += "; " + Feed.result(it) }
             markChanged(changed)
+            val stepHint = actionStepText
+            val fromScript = actionFromScript
+            val scriptSlot = actionScriptSlot
+            actionStepText = ""
+            actionFromScript = false
+            actionScriptSlot = null
             prev = a.action; action = null
             prevStep = lastStep; prevChanged = changed
             moves += a; moveChanged = changed
-            listTracker?.onAction(a, changed)
+            listTracker?.onAction(a, changed, major, stepText = stepHint, fromScript = fromScript, scriptSlot = scriptSlot)
             RateLimit.shown(lines, seenLines)?.let { seenLines = lines; return appLimit(it) }
             if (noProgress.note(a, changed)) { seenLines = lines; return handBack(NoProgress.REASON) }
         }
@@ -349,6 +379,9 @@ class RunLoop(
             emit(state.copy(plan = plan))
         }
         recorder?.let { it.plan(plan); it.offer(s) }
+        scriptedTypeText = null
+        pendingScriptSlot = null
+        listTracker?.takeScripted()?.let { sc -> return actOn(n, s, scriptedResult(sc, s)) }
         val res = askModel(s)
         if (lookAhead) LookAhead.fresh(phone, s)?.let { now -> // the screen moved while the model looked: asked again on it
             cur = now; trace(n, now)
@@ -361,27 +394,64 @@ class RunLoop(
     private suspend fun actOn(n: Int, s: Shot, first: ActResult): Boolean {
         var res = first
         if (res.op in KEPT) return keep(n, res)
+        val isScript = res.step == "script"
         var d = decide(res, AUTO_MIN_OP_PROB)
-        var why = guard(d, s)
+        if (!isScript && isReadOrUnsureFailure(res, d)) {
+            if (listTracker?.shouldAutoOpenFilters() == true) {
+                val filterPos = resolveDynamicTap(s, LearnedCoordStore.Slots.FILTER_TOGGLE, listOf("全部"))
+                if (filterPos != null) {
+                    listTracker.noteAutoOpenFilter()
+                    consecutiveUnsureRetries = 0
+                    history += "Auto-opening top-left '全部 ≡' filter panel after search because the model could not answer."
+                    res = res.copy(op = "TAP", stepText = "TAP 全部 ≡ 展开筛选面板", point = filterPos, presentProb = 1.0)
+                    d = Decision("tap", x = filterPos.first, y = filterPos.second)
+                }
+            }
+            if (d.kind == "handback" && listTracker != null &&
+                !isRiskOrAuthHandback("${res.step} ${res.text} ${res.answer}") &&
+                consecutiveUnsureRetries < 2
+            ) {
+                consecutiveUnsureRetries++
+                history += "Transient unreadable/unsure model reply; waiting briefly to capture a fresh frame instead of pausing."
+                d = Decision("handback", reason = "wait")
+            }
+        }
+        var why = if (isScript) null else guard(d, s, semanticHint(res))
         if (why == PingPong.STUCK) return handBack(why)
         for (round in 0 until 2) { // held back: the model is asked again on this screen, a repeat once more plainly
             if (why == null) break
+            if (why.startsWith(ListVisitTracker.NEED_COMMENT_BEFORE_BACK_PREFIX)) listTracker?.noteDetailBackGuardTriggered()
             history += why
             res = askModel(s)
             if (res.op in KEPT) return keep(n, res)
             d = decide(res, AUTO_MIN_OP_PROB)
-            val nextWhy = guard(d, s)
+            val nextWhy = guard(d, s, semanticHint(res))
+            if (nextWhy?.startsWith(ListVisitTracker.NEED_COMMENT_BEFORE_BACK_PREFIX) == true) {
+                listTracker?.noteDetailBackGuardTriggered()
+            }
             why = when {
                 round != 0 || nextWhy == null -> null
                 nextWhy.startsWith(RepeatGuard.PREFIX) -> RepeatGuard.insist(candidate(d, s)!!.action)
                 nextWhy.startsWith(ListVisitTracker.REVISIT_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.TARGET_PREFIX) ||
-                    nextWhy.startsWith(ListVisitTracker.SAME_NOTE_PREFIX) ->
+                    nextWhy.startsWith(ListVisitTracker.SAME_NOTE_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.DUP_TYPE_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.ALBUM_REQUIRED_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.ALBUM_DONE_REQUIRED_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.NEED_COMMENT_BEFORE_BACK_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.FILTER_CHIPS_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.FILTER_CLOSE_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.FILTER_DONE_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.FILTER_OPEN_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.NEED_TYPE_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.LIST_TOP_TAB_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.NO_REOPEN_PREFIX) ->
                     listTracker?.insist(nextWhy)
                 else -> null
             }
         }
-        val stillBlocked = candidate(d, s)?.let { listTracker?.guard(it) }
+        val stillBlocked = if (isScript) null else trackerCandidate(d, s)?.let { listTracker?.guard(it, semanticHint(res)) }
+        var handledByUnresolvedWait = false
         if (stillBlocked != null) {
             if (stillBlocked.startsWith(ListVisitTracker.TARGET_PREFIX)) {
                 res = res.copy(
@@ -391,20 +461,142 @@ class RunLoop(
                     answer = "已完成 ${listTracker?.completedCount}/${listTracker?.targetCount} 条笔记评论。",
                 )
                 d = Decision("done")
+            } else if (stillBlocked.startsWith(ListVisitTracker.FILTER_CLOSE_PREFIX)) {
+                val closePos = resolveDynamicTap(s, LearnedCoordStore.Slots.FILTER_COLLAPSE, listOf("收起"))
+                if (closePos != null) {
+                    history += "Auto-closing filter panel via '^ 收起' dynamically."
+                    res = res.copy(op = "TAP", stepText = "TAP ^ 收起 筛选面板", point = closePos, presentProb = 1.0)
+                    d = Decision("tap", x = closePos.first, y = closePos.second)
+                } else {
+                    handledByUnresolvedWait = true
+                    history += stillBlocked
+                    d = Decision("handback", reason = "wait")
+                }
+            } else if (stillBlocked.startsWith(ListVisitTracker.FILTER_DONE_PREFIX)) {
+                history += "Auto-scrolling list (SWIPE_UP) instead of reopening already-applied filters."
+                res = res.copy(op = "SWIPE_UP", stepText = "SWIPE_UP 跳过重复筛选继续浏览笔记")
+                d = Decision("swipe", direction = "up")
+            } else if (stillBlocked.startsWith(ListVisitTracker.FILTER_OPEN_PREFIX)) {
+                val openPos = resolveDynamicTap(s, LearnedCoordStore.Slots.FILTER_TOGGLE, listOf("全部"))
+                if (openPos != null) {
+                    history += "Auto-opening '全部 ≡' filter panel dynamically before browsing notes."
+                    res = res.copy(op = "TAP", stepText = "TAP 全部 ≡ 展开筛选面板", point = openPos, presentProb = 1.0)
+                    d = Decision("tap", x = openPos.first, y = openPos.second)
+                } else {
+                    handledByUnresolvedWait = true
+                    history += stillBlocked
+                    d = Decision("handback", reason = "wait")
+                }
+            } else if (stillBlocked.startsWith(ListVisitTracker.FILTER_CHIPS_PREFIX)) {
+                val chip = listTracker?.pendingFilterChips?.firstOrNull()
+                val chipPos = chip?.let { resolveDynamicTap(s, it.slot, listOf(it.label)) }
+                if (chip != null && chipPos != null) {
+                    history += "Auto-selecting pending filter option ${chip.dim}=${chip.label} dynamically."
+                    res = res.copy(op = "TAP", stepText = "TAP 筛选项 ${chip.label}", point = chipPos, presentProb = 1.0)
+                    d = Decision("tap", x = chipPos.first, y = chipPos.second)
+                } else {
+                    handledByUnresolvedWait = true
+                    history += stillBlocked
+                    d = Decision("handback", reason = "wait")
+                }
+            } else if (stillBlocked.startsWith(ListVisitTracker.ALBUM_DONE_REQUIRED_PREFIX)) {
+                val donePos = resolveDynamicTap(s, LearnedCoordStore.Slots.ALBUM_DONE, listOf("完成(1)", "完成"))
+                if (donePos != null) {
+                    history += "Auto-tapping bottom-right red '完成(1)' button dynamically after 1 image is selected."
+                    res = res.copy(op = "TAP", stepText = "TAP 完成(1)", point = donePos, presentProb = 1.0)
+                    d = Decision("tap", x = donePos.first, y = donePos.second)
+                } else {
+                    handledByUnresolvedWait = true
+                    history += stillBlocked
+                    d = Decision("handback", reason = "wait")
+                }
+            } else if (stillBlocked.startsWith(ListVisitTracker.NEED_COMMENT_BEFORE_BACK_PREFIX)) {
+                listTracker?.noteDetailBackGuardTriggered()
+                handledByUnresolvedWait = true
+                history += stillBlocked
+                d = Decision("handback", reason = "wait")
+            } else if (stillBlocked.startsWith(ListVisitTracker.ALBUM_REQUIRED_PREFIX)) {
+                val target = listTracker?.nextAlbumTarget()
+                val albumPos = target?.let { (slot, labels) -> resolveDynamicTap(s, slot, labels) }
+                if (albumPos != null) {
+                    history += "Auto-advancing custom album step dynamically instead of sending early."
+                    res = res.copy(op = "TAP", stepText = "TAP 相册选图下一步", point = albumPos, presentProb = 1.0)
+                    d = Decision("tap", x = albumPos.first, y = albumPos.second)
+                } else {
+                    handledByUnresolvedWait = true
+                    history += stillBlocked
+                    d = Decision("handback", reason = "wait")
+                }
+            } else if (stillBlocked.startsWith(ListVisitTracker.DUP_TYPE_PREFIX)) {
+                if (listTracker?.requiresAlbumEmoji == true && listTracker.albumState != ListVisitTracker.AlbumState.ATTACHED) {
+                    val (slot, labels) = listTracker.nextAlbumTarget()
+                    val albumPos = resolveDynamicTap(s, slot, labels)
+                    if (albumPos != null) {
+                        history += "Auto-advancing custom album step dynamically instead of duplicate TYPE."
+                        res = res.copy(op = "TAP", stepText = "TAP 相册选图下一步", point = albumPos, presentProb = 1.0)
+                        d = Decision("tap", x = albumPos.first, y = albumPos.second)
+                    } else {
+                        handledByUnresolvedWait = true
+                        history += stillBlocked
+                        d = Decision("handback", reason = "wait")
+                    }
+                } else if (listTracker?.isCommentSheetOpen == false) {
+                    val backPos = resolveDynamicTap(s, LearnedCoordStore.Slots.DETAIL_BACK)
+                    if (backPos != null) {
+                        history += "Auto-returning via learned '<' instead of duplicate TYPE because comment sheet is closed."
+                        res = res.copy(op = "TAP", stepText = "TAP 左上角 < 返回列表", point = backPos, presentProb = 1.0)
+                        d = Decision("tap", x = backPos.first, y = backPos.second)
+                    } else {
+                        handledByUnresolvedWait = true
+                        history += stillBlocked
+                        d = Decision("handback", reason = "wait")
+                    }
+                } else {
+                    val attached = listTracker?.albumState == ListVisitTracker.AlbumState.ATTACHED
+                    val sendSlot = if (attached) LearnedCoordStore.Slots.SEND_ATTACHED else LearnedCoordStore.Slots.SEND_TEXT
+                    val sendPos = resolveDynamicTap(s, sendSlot, listOf("发送"))
+                    if (sendPos != null) {
+                        history += "Auto-tapping red Send button dynamically instead of duplicate TYPE."
+                        res = res.copy(op = "TAP", stepText = "TAP 红色发送按钮提交评论", point = sendPos, presentProb = 1.0)
+                        d = Decision("tap", x = sendPos.first, y = sendPos.second)
+                    } else {
+                        handledByUnresolvedWait = true
+                        history += stillBlocked
+                        d = Decision("handback", reason = "wait")
+                    }
+                }
             } else if (stillBlocked.startsWith(ListVisitTracker.SAME_NOTE_PREFIX)) {
-                history += "Auto-returning via top-left '<' because this note was already commented on."
-                val bx = 0.052 * s.width
-                val by = 0.070 * s.height
-                res = res.copy(op = "TAP", stepText = "TAP 左上角 < 返回列表", point = bx to by, presentProb = 1.0)
-                d = Decision("tap", x = bx, y = by)
+                val backPos = resolveDynamicTap(s, LearnedCoordStore.Slots.DETAIL_BACK)
+                if (backPos != null) {
+                    history += "Auto-returning via learned '<' because this note was already commented on."
+                    res = res.copy(op = "TAP", stepText = "TAP 左上角 < 返回列表", point = backPos, presentProb = 1.0)
+                    d = Decision("tap", x = backPos.first, y = backPos.second)
+                } else {
+                    handledByUnresolvedWait = true
+                    history += stillBlocked
+                    d = Decision("handback", reason = "wait")
+                }
             } else if (stillBlocked.startsWith(ListVisitTracker.REVISIT_PREFIX)) {
                 history += "Auto-scrolling list (SWIPE_UP) because all tapped candidates on this screen were already visited."
                 res = res.copy(op = "SWIPE_UP", stepText = "SWIPE_UP 轻滑列表加载下方未评论笔记")
                 d = Decision("swipe", direction = "up")
+            } else {
+                handledByUnresolvedWait = true
+                history += stillBlocked
+                d = Decision("handback", reason = "wait")
             }
         }
+        if (handledByUnresolvedWait) {
+            unresolvedBlockWaits++
+            if (unresolvedBlockWaits >= 3) {
+                unresolvedBlockWaits = 0
+                return handBack(stillBlocked ?: "unsure")
+            }
+        } else {
+            unresolvedBlockWaits = 0
+        }
         // Done with plan lines left (the model skipped one): asked once more per line, naming the line.
-        if (d.kind == "done" && part == null && doneCheckedAt != lastStep) ai.manina.agent.act.lineLeftAfter(plan, lastStep)?.let { next ->
+        if (!isScript && listTracker?.isTargetReached != true && d.kind == "done" && part == null && doneCheckedAt != lastStep) ai.manina.agent.act.lineLeftAfter(plan, lastStep)?.let { next ->
             doneCheckedAt = lastStep
             val ocr = if (ocrRunner != null) OcrStep.parse(next, recorder?.fields.orEmpty()) else null
             if (ocr != null && ocr !is OcrStep.Tap) {
@@ -419,7 +611,7 @@ class RunLoop(
             }
         }
         var st = Step(n, res.op, res.text, confidence = res.confidence)
-        if (auto && shouldReplan(d, same)) {
+        if (!isScript && listTracker == null && auto && shouldReplan(d, same)) {
             val next = planner(s, Ask("replan", plan, historyText(history)))
             if (next.isNotEmpty()) {
                 plan = next; same = 0
@@ -456,10 +648,81 @@ class RunLoop(
         else -> null
     }
 
+    private fun trackerCandidate(d: Decision, s: Shot): Action? = when (d.kind) {
+        "type" -> Action("type")
+        "open" -> Action("open")
+        else -> candidate(d, s)
+    }
+
+    /** Text a scripted comment step types (fixed comment pool), consumed by [act]. */
+    private var scriptedTypeText: String? = null
+
+    /** Resolves a fallback tap coordinate from device-learned trusted shortcuts or live on-device OCR; never hardcoded. */
+    private suspend fun resolveDynamicTap(
+        s: Shot,
+        slot: String,
+        ocrLabels: List<String> = emptyList(),
+    ): Pair<Double, Double>? {
+        listTracker?.trustedSpot(slot)?.let { spot ->
+            pendingScriptSlot = slot
+            return (spot.x * s.width / 1000.0) to (spot.y * s.height / 1000.0)
+        }
+        val runner = ocrRunner
+        if (runner != null && ocrLabels.isNotEmpty()) {
+            for (label in ocrLabels) {
+                val found = try {
+                    runner.place(label, s)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    TapText.Found.None
+                }
+                if (found is TapText.Found.At) {
+                    pendingScriptSlot = null
+                    return found.x to found.y
+                }
+            }
+        }
+        return null
+    }
+
+    /** A tracker-driven step as the loop's own answer: no model call, same guards and recording as any other. */
+    private fun scriptedResult(sc: ListVisitTracker.Scripted, s: Shot): ActResult = when (sc) {
+        is ListVisitTracker.Scripted.Tap -> {
+            pendingScriptSlot = sc.slot
+            ActResult(
+                "TAP", 1.0, "script", "TAP ${sc.label}", null,
+                sc.x * s.width / 1000.0 to sc.y * s.height / 1000.0, 1.0, null,
+            )
+        }
+        is ListVisitTracker.Scripted.Type -> {
+            scriptedTypeText = sc.text
+            pendingScriptSlot = null
+            ActResult("TYPE", 1.0, "script", "TYPE 固定评论话术", null, null, null, null)
+        }
+        is ListVisitTracker.Scripted.Done -> {
+            pendingScriptSlot = null
+            ActResult("DONE", 1.0, "script", "已完成目标评论", null, null, null, null, answer = sc.answer)
+        }
+    }
+    private fun isReadOrUnsureFailure(res: ActResult, d: Decision): Boolean =
+        d.kind == "handback" && (
+            d.reason == "unsure" ||
+                res.text.trim().let { it.isEmpty() || it == "the model's answer could not be read" }
+            )
+
+    private fun isRiskOrAuthHandback(text: String): Boolean =
+        RISK_OR_AUTH_WORDS.any { text.contains(it, ignoreCase = true) }
+
+    private val RISK_OR_AUTH_WORDS = listOf(
+        "验证码", "滑块", "拼图", "安全验证", "登录", "风控", "受限", "禁言", "异常", "操作频繁",
+        "captcha", "verify", "login", "risk", "blocked",
+    )
+
     /** Why [d] isn't sent as it is (Guards.kt), or null; [PingPong.STUCK]: asking the model again won't help. */
-    private fun guard(d: Decision, s: Shot): String? {
+    private fun guard(d: Decision, s: Shot, stepText: String = ""): String? {
+        trackerCandidate(d, s)?.let { listTracker?.guard(it, stepText) }?.let { return it }
         val c = candidate(d, s) ?: return null
-        listTracker?.guard(c)?.let { return it }
         if (RepeatGuard.repeated(c, moves.lastOrNull(), moveChanged)) return RepeatGuard.reason(c.action)
         if (!PingPong.repeated(moves, c, pingHeldAt)) return null
         if (PingPong.again(moves, c, pingHeldAt)) return PingPong.STUCK
@@ -517,7 +780,7 @@ class RunLoop(
     private suspend fun handBack(reason: String): Boolean {
         val msg = WHY[reason] ?: reason
         val s = cur
-        if (auto && !retried && s != null) {
+        if (listTracker == null && auto && !retried && s != null) {
             retried = true
             val next = planner(s, Ask("replan", plan, historyText(history)))
             if (next.isNotEmpty()) { plan = next; same = 0; return true }
@@ -526,7 +789,7 @@ class RunLoop(
             "resume" -> { history += "The user helped with this step and said to continue."; same = 0; return true }
             "skip" -> {
                 history += "The user skipped the step \"$lastStep\"; go on with the rest."
-                if (auto && s != null) planner(s, Ask("replan", plan, historyText(history))).takeIf { it.isNotEmpty() }?.let { plan = it }
+                if (listTracker == null && auto && s != null) planner(s, Ask("replan", plan, historyText(history))).takeIf { it.isNotEmpty() }?.let { plan = it }
                 same = 0; action = null; return true
             }
         }
@@ -538,6 +801,9 @@ class RunLoop(
     private suspend fun act(decision: Decision, res: ActResult, s: Shot, value: (String) -> Unit): Boolean {
         var d = decision
         val text = res.text
+        if (d.kind != "handback" || d.reason != "wait") {
+            consecutiveUnsureRetries = 0
+        }
         if (d.kind == "done") {
             if (part != null) { partDone = true; history += "part done: ${res.answer.trim().ifEmpty { text }}"; return false }
             recorder?.audit(goalText(), s)?.let { reason ->
@@ -573,37 +839,43 @@ class RunLoop(
         val known = { name: String -> phone.isInstalled(name) }
         // A step "打开X" naming an app we know always goes through Open, whatever op the model picked. Not twice in a row.
         val stepApp = appFromStep(text, known)
-        if (stepApp.isNotEmpty() && d.kind != "type" && !(prev == "open" && lastOpen == stepApp)) d = Decision("open")
+        if (stepApp.isNotEmpty() && d.kind != "type" && listTracker?.isInAppFlow() != true && !(prev == "open" && lastOpen == stepApp)) d = Decision("open")
+        val hint = semanticHint(res)
+        val fromScript = res.step == "script" || pendingScriptSlot != null
+        val scriptSlot = pendingScriptSlot
+        pendingScriptSlot = null
         if (d.kind == "handback" && d.reason == "unsure") {
             if (stepApp.isNotEmpty()) d = Decision("open") else {
                 val quoted = textFromStep(text)
                 if (quoted.isNotEmpty() && runCatching { phone.type(quoted) }.isSuccess) {
-                    value(quoted); record(Action("type", text = quoted)); return true
+                    value(quoted); record(Action("type", text = quoted), hint, fromScript, scriptSlot); return true
                 }
             }
         }
-        if (d.kind == "handback" && d.reason == "wait") { delay(1000); record(Action("wait")); return true }
+        if (d.kind == "handback" && d.reason == "wait") { delay(1000); record(Action("wait"), hint, fromScript, scriptSlot); return true }
         if (d.kind == "handback" && d.reason == "home") {
-            if (runCatching { phone.home() }.isSuccess) { record(Action("home")); return true }
+            if (runCatching { phone.home() }.isSuccess) { record(Action("home"), hint, fromScript, scriptSlot); return true }
         }
         if (d.kind == "handback" && d.reason == "unsure") return handBack("unsure") // unattended: no guesses
         if (d.kind == "handback") return handBack(d.reason)
 
         if (d.kind == "type" || d.kind == "open") {
             var v = if (d.kind == "open") stepApp else ""
+            if (v.isEmpty() && d.kind == "type") v = scriptedTypeText.orEmpty()
+            scriptedTypeText = null
             if (v.isEmpty()) v = planner(s, Ask(d.kind, plan, historyText(history), text))
             if (v.isEmpty()) return handBack((if (d.kind == "type") TYPE_HELP else OPEN_HELP) + " ($text)")
             value(v)
             val ok = if (d.kind == "type") {
-                record(Action("type", text = v)); runCatching { phone.type(v) }.isSuccess
+                record(Action("type", text = v), hint, fromScript, scriptSlot); runCatching { phone.type(v) }.isSuccess
             } else {
-                record(Action("open", app = v)); lastOpen = v
+                record(Action("open", app = v), hint, fromScript, scriptSlot); lastOpen = v
                 val opened = runCatching { phone.open(v) }.getOrDefault(false)
                 if (opened) true
                 else runCatching { phone.home() }.isSuccess.also {
                     // Not installed under that name or blocked in background (MIUI): go Home and tell the model to find the icon.
                     if (it) {
-                        record(Action("home"))
+                        record(Action("home"), hint, false, null)
                         history += "OPEN \"$v\" was blocked by the system or not found; you are on the Home screen now. " +
                             "Swipe left/right across home pages or open the app drawer to find and tap the \"$v\" icon instead of calling OPEN again."
                     }
@@ -615,10 +887,10 @@ class RunLoop(
         when (d.kind) {
             "tap" -> {
                 if (!allowed(text)) return true
-                phone.tap(s, d.x, d.y, text); record(tapAction(d.x, d.y, s.width.toDouble(), s.height.toDouble()))
+                phone.tap(s, d.x, d.y, text); record(tapAction(d.x, d.y, s.width.toDouble(), s.height.toDouble()), hint, fromScript, scriptSlot)
             }
-            "swipe" -> { phone.swipe(s, d.direction); record(Action("swipe", direction = d.direction)) }
-            "back" -> { phone.back(); record(Action("back")) }
+            "swipe" -> { phone.swipe(s, d.direction); record(Action("swipe", direction = d.direction), hint, fromScript, scriptSlot) }
+            "back" -> { phone.back(); record(Action("back"), hint, fromScript, scriptSlot) }
         }
         return true
     }

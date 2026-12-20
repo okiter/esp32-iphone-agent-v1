@@ -33,6 +33,10 @@ class PresetTest {
         assertEquals(xhs.promptTemplate, parsed.promptTemplate)
         assertEquals(xhs.maxStepsPerUnit, parsed.maxStepsPerUnit)
         assertEquals(xhs.targetPackage, parsed.targetPackage)
+        assertEquals(xhs.params.map { it.group }, parsed.params.map { it.group })
+        assertEquals(xhs.params.map { it.visibleWhenKey }, parsed.params.map { it.visibleWhenKey })
+        assertEquals(xhs.params.map { it.visibleWhenValue }, parsed.params.map { it.visibleWhenValue })
+        assertEquals(xhs.params.map { it.uiStyle }, parsed.params.map { it.uiStyle })
     }
 
     @Test fun validateCatchesInvalidInputs() {
@@ -86,9 +90,93 @@ class PresetTest {
         assertTrue(rendered.goal.contains("左上角的返回箭头 `<`"))
         assertTrue(rendered.goal.contains("视频笔记"))
         assertEquals(PaceProfile.STANDARD, rendered.pace)
-        assertEquals(145, rendered.maxSteps) // max(100, 25 + 10 * 12)
+        assertEquals(185, rendered.maxSteps) // max(100, 25 + 10 * 16)
         assertEquals("", rendered.steps)
         assertEquals("com.xingin.xhs", rendered.targetPackage)
+    }
+
+    @Test fun validLinesSupportsSemicolonsAndNewlines() {
+        assertEquals(
+            listOf("评论1", "评论2", "评论3"),
+            PresetRenderer.validLines("评论1; 评论2；\n  评论3 \n"),
+        )
+    }
+
+    @Test fun conditionalVisibilityAndValidationRespectsMode() {
+        val xhs = PresetRegistry.xhsSearchComment
+        // fixed mode ignores empty ai_prompt; none emoji ignores out-of-range emoji_pos
+        val fixedErrs = PresetRenderer.validate(
+            xhs,
+            mapOf(
+                "keyword" to "露营",
+                "comment_count" to "5",
+                "comment_mode" to "fixed",
+                "comments" to "不错",
+                "ai_prompt" to "",
+                "emoji_mode" to "none",
+                "emoji_pos" to "0",
+                "pace" to "human_slow",
+            ),
+        )
+        assertTrue(fixedErrs.isEmpty())
+
+        // ai mode requires ai_prompt and ignores empty comments; custom_album validates emoji_pos 1..50
+        val aiErrs = PresetRenderer.validate(
+            xhs,
+            mapOf(
+                "keyword" to "露营",
+                "comment_count" to "5",
+                "comment_mode" to "ai",
+                "comments" to "",
+                "ai_prompt" to "",
+                "emoji_mode" to "custom_album",
+                "emoji_pos" to "0",
+                "pace" to "human_slow",
+            ),
+        )
+        assertEquals(ValidationError.REQUIRED, aiErrs["ai_prompt"])
+        assertEquals(ValidationError.OUT_OF_RANGE, aiErrs["emoji_pos"])
+        assertTrue(!aiErrs.containsKey("comments"))
+    }
+
+    @Test fun renderInjectsV2FiltersAiPromptAndCustomAlbumEmoji() {
+        val xhs = PresetRegistry.xhsSearchComment
+        val rendered = PresetRenderer.render(
+            xhs,
+            mapOf(
+                "keyword" to "母婴品牌 旗舰店",
+                "comment_count" to "5",
+                "title_include" to "测评;攻略",
+                "title_exclude" to "广告；广子",
+                "account_include" to "妈妈",
+                "account_exclude" to "旗舰",
+                "topic_include" to "育儿;#母婴好物",
+                "xhs_sort" to "最新",
+                "xhs_note_type" to "图文",
+                "xhs_publish_time" to "一天内",
+                "xhs_scope" to "未看过",
+                "xhs_distance" to "不限",
+                "comment_mode" to "ai",
+                "ai_prompt" to "以宝妈口吻夸赞细节并提问",
+                "emoji_mode" to "custom_album",
+                "emoji_pos" to "3",
+                "pace" to "human_slow",
+            ),
+            zh = true,
+        )
+        assertTrue(rendered.goal.contains("排序依据=最新"))
+        assertTrue(rendered.goal.contains("笔记类型=图文"))
+        assertTrue(rendered.goal.contains("发布时间=一天内"))
+        assertTrue(rendered.goal.contains("搜索范围=未看过"))
+        assertTrue(rendered.goal.contains("标题必须包含任一关键词：[测评 / 攻略]"))
+        assertTrue(rendered.goal.contains("标题严禁包含：[广告 / 广子]"))
+        assertTrue(rendered.goal.contains("作者账号必须包含任一关键词：[妈妈]"))
+        assertTrue(rendered.goal.contains("作者账号严禁包含：[旗舰]"))
+        assertTrue(rendered.goal.contains("笔记正文必须包含任一话题：[#育儿 / #母婴好物]"))
+        assertTrue(rendered.goal.contains("AI 评论生成提示词：以宝妈口吻夸赞细节并提问"))
+        assertTrue(rendered.goal.contains("自定义表情（从手机相册选择第 3 张图片）"))
+        assertTrue(rendered.goal.contains("第 3 张缩略图右上角的空心圆圈"))
+        assertTrue(rendered.goal.contains("完成(1)"))
     }
 
     @Test fun paramStorePersistsAndResets() {
