@@ -10,6 +10,7 @@ import ai.manina.agent.ocr.Ocr
 import ai.manina.agent.ocr.OcrStep
 import ai.manina.agent.ocr.TapText
 import ai.manina.agent.ocr.norm
+import android.util.Log
 import kotlinx.coroutines.delay
 
 class OcrRunner(
@@ -29,7 +30,14 @@ class OcrRunner(
     private val eachDone = mutableSetOf<String>()
 
     /** How a wait, each or collect ended: [line] for the model's history and the step, [ok] false: hand back. */
-    data class Outcome(val ok: Boolean, val line: String, val added: Int = 0, val listDone: Boolean = false)
+    data class Outcome(
+        val ok: Boolean,
+        val line: String,
+        val added: Int = 0,
+        val listDone: Boolean = false,
+        /** Set when [wait] stopped early because [stopWhen] matched the screen (e.g. an unavailable note). */
+        val stop: String? = null,
+    )
 
     companion object {
         const val WAIT_EVERY_MS = 800L
@@ -42,20 +50,29 @@ class OcrRunner(
     suspend fun lines(s: Shot) = ocr.read(s)
 
     /** Where the words are on [s], read now. */
-    suspend fun place(words: String, s: Shot): TapText.Found = TapText.find(words, ocr.read(s), s.width, s.height)
+    suspend fun place(words: String, s: Shot): TapText.Found {
+        val lines = ocr.read(s)
+        val found = TapText.find(words, lines, s.width, s.height)
+        if (found !is TapText.Found.At) {
+            Log.w("Manina", "ocr place \"$words\" missed: ${TapText.miss(words, found)} (${lines.size} lines)")
+        }
+        return found
+    }
 
-    suspend fun wait(step: OcrStep.Wait): Outcome {
+    suspend fun wait(step: OcrStep.Wait, stopWhen: (List<String>) -> String? = { null }): Outcome {
         val started = clock()
         val limitMs = (step.seconds * 1000).toLong()
         var polls = 0
         while (true) {
-            val shown = shows(step.text, ocr.read(phone.shot()).map { it.text })
+            val lines = ocr.read(phone.shot()).map { it.text }
+            val shown = shows(step.text, lines)
             // the clock, or the pauses between reads when the clock says less (a test's virtual time)
             val elapsed = maxOf(clock() - started, polls++ * WAIT_EVERY_MS)
             val secs = elapsed / 1000.0
             if (shown != step.gone) {
                 return Outcome(true, "\"${step.text}\" ${if (step.gone) "is gone" else "shows"} after ${"%.1f".format(secs)} s")
             }
+            stopWhen(lines)?.let { return Outcome(false, it, stop = it) }
             if (elapsed >= limitMs) {
                 return Outcome(false, "\"${step.text}\" ${if (step.gone) "is still there" else "did not show"} after ${step.seconds.toInt()} s")
             }
@@ -169,9 +186,14 @@ class OcrRunner(
         return n
     }
 
-    /** The words show on the screen, spaces and case aside (iOS WaitFor.shows). */
+    /** The words show on the screen, spaces and case aside (iOS WaitFor.shows), tolerating one OCR edit. */
     fun shows(text: String, lines: List<String>): Boolean {
         val want = text.lowercase().filterNot { it.isWhitespace() }
-        return lines.any { it.lowercase().filterNot { c -> c.isWhitespace() }.contains(want) }
+        if (lines.any { it.lowercase().filterNot { c -> c.isWhitespace() }.contains(want) }) return true
+        if (want.length < 2) return false
+        return lines.any { line ->
+            val t = line.lowercase().filterNot { c -> c.isWhitespace() }
+            ai.manina.agent.ocr.approxFind(t, want, maxEdits = 1) != null
+        }
     }
 }

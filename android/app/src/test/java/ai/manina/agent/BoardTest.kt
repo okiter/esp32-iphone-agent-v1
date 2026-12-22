@@ -1,8 +1,10 @@
 package ai.manina.agent
 
 import ai.manina.agent.board.Coords
+import ai.manina.agent.board.CursorFinder
 import ai.manina.agent.board.HidCommands
 import ai.manina.agent.board.MouseCalibration
+import ai.manina.agent.board.MousePointer
 import ai.manina.agent.board.PointerModes
 import ai.manina.agent.board.looksLikeBoard
 import android.view.InputDevice
@@ -31,8 +33,13 @@ class BoardTest {
     @Test fun commands() {
         assertEquals(listOf("abs 10 20", "click"), HidCommands.tap(10, 20))
         assertEquals(listOf("abs 1 2", "press", "abs 3 4 400", "release"), HidCommands.swipe(1, 2, 3, 4))
-        assertEquals(listOf("abs 1 2", "press", "abs 3 4 220", "release"), HidCommands.swipe(1, 2, 3, 4, HidCommands.GENTLE_SWIPE_STEP))
+        assertEquals(listOf("abs 1 2", "press", "abs 3 4 120", "release"), HidCommands.swipe(1, 2, 3, 4, HidCommands.GENTLE_SWIPE_STEP))
         assertEquals("move 5 -6", HidCommands.move(5, -6))
+        // gentle mouse swipe glides ~900 ms (112 reports of 8 ms) whatever the calibration; pace stays 1..40
+        assertEquals(5, HidCommands.gentleMovePace(0, -500))
+        assertEquals(5, HidCommands.gentleMovePace(300, -400)) // hypot length 500
+        assertEquals(1, HidCommands.gentleMovePace(0, -50))
+        assertEquals(40, HidCommands.gentleMovePace(0, 100000))
         assertEquals(listOf("key esc"), HidCommands.BACK)
         assertEquals(listOf("key cmd+enter"), HidCommands.HOME)
         assertEquals("key ctrl+v", HidCommands.PASTE)
@@ -55,6 +62,66 @@ class BoardTest {
         assertEquals(c, MouseCalibration.decode(MouseCalibration.encode(c)))
         assertNull(MouseCalibration.decode("1,2"))
         assertFalse(MouseCalibration.from(0f to 0f, 0f to 0f).plausible())
+    }
+
+    @Test fun cursorFinderReadsColorOsAntialiasedArrow() {
+        // OPPO ColorOS arrow: white background, a mid-gray anti-aliased left edge (~95 luma), then the black fill
+        // widening to the right below the tip. The old 190/70 thresholds found nothing here.
+        val tipX = 120
+        val tipY = 60
+        val tips = CursorFinder.candidates(200, 200, 1f) { x, y ->
+            when {
+                y < tipY -> 240
+                x == tipX - 1 -> 95
+                x >= tipX && x <= tipX + (y - tipY) + 4 -> 0
+                else -> 240
+            }
+        }
+        assertTrue(tips.toString(), tips.any { kotlin.math.abs(it.x - (tipX - 1)) <= 2 && kotlin.math.abs(it.y - tipY) <= 2 })
+    }
+
+    @Test fun cursorFinderReadsArrowAndHandOnRedButton() {
+        // XHS's red 完成(1) button is ~111 luma: with EDGE_DARK 115 its surface counted as dark and the arrow was
+        // rejected, so taps there fell back to the blind open loop.
+        val tipX = 120
+        val tipY = 60
+        val arrow = CursorFinder.candidates(200, 200, 1f) { x, y ->
+            when {
+                y < tipY -> 111
+                x == tipX - 2 -> 255
+                x >= tipX && x <= tipX + (y - tipY) + 4 -> 0
+                else -> 111
+            }
+        }
+        assertTrue(arrow.toString(), arrow.any { kotlin.math.abs(it.x - (tipX - 1)) <= 2 && kotlin.math.abs(it.y - tipY) <= 2 })
+        val hand = CursorFinder.candidates(200, 200, 1f) { x, y ->
+            when {
+                y in 60..75 && (x in 120..123 || x in 128..131) -> 0
+                y in 60..75 && x in 124..127 -> 240
+                else -> 111
+            }
+        }
+        assertTrue(hand.toString(), hand.any { it.x == 125 && it.y == 60 })
+    }
+
+    @Test fun cursorFinderReadsColorOsHandPointer() {
+        // OPPO ColorOS shows a pointing-hand (link) cursor over clickable UI: thin dark outline around a bright
+        // finger interior -> dark / bright / dark across the index finger, fingertip center is the hotspot.
+        val tips = CursorFinder.candidates(200, 200, 1f) { x, y ->
+            when {
+                y in 60..75 && (x in 120..123 || x in 128..131) -> 0
+                else -> 240
+            }
+        }
+        assertTrue(tips.toString(), tips.any { it.x == 125 && it.y == 60 })
+    }
+
+    @Test fun mousePointerRejectsFarArrowFalsePositives() {
+        // OPPO ColorOS: a refreshed home feed produced an arrow-like graphic at (15, 809) while the calibrated target
+        // was (994, 160); the real pointer was not tracked. Corrections must be ignored unless close to the target.
+        assertFalse(MousePointer.plausible(CursorFinder.Tip(15, 809), 994.0, 160.0, 1f))
+        assertTrue(MousePointer.plausible(CursorFinder.Tip(985, 172), 994.0, 160.0, 1f))
+        assertFalse(MousePointer.plausible(CursorFinder.Tip(700, 160), 994.0, 160.0, 1f))
     }
 
     @Test fun pointerModes() {

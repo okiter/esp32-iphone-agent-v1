@@ -1,6 +1,10 @@
 package ai.manina.agent.run
 
 import ai.manina.agent.act.Action
+import ai.manina.agent.ocr.TapText
+import ai.manina.agent.ocr.TextLine
+import ai.manina.agent.ocr.approxFind
+import ai.manina.agent.ocr.norm
 import kotlin.math.abs
 
 /**
@@ -101,6 +105,9 @@ class ListVisitTracker(
     val completedCount: Int get() = comments.size
     val isTargetReached: Boolean get() = targetCount > 0 && completedCount >= targetCount
     val isCommentSheetOpen: Boolean get() = openedCommentSheet
+    /** True on a freshly opened note detail page before its comment box has been opened or typed in. */
+    val isFreshNoteDetail: Boolean get() =
+        screen == Screen.DETAIL && !openedCommentSheet && !commentedInCurrentDetail && !commentSent
     val pendingFilterChips: List<FilterChip> get() = filterChips.filter { it.dim !in chipsDone }
     val isFilterPanelConfirmed: Boolean get() = panelConfirmed
 
@@ -229,7 +236,83 @@ class ListVisitTracker(
     /** Marks that the model was already warned once about skipping an uncommented note via `<`. */
     fun noteDetailBackGuardTriggered() { detailBackWarned = true }
 
+    /** Locks a list spot where a fallback card tap changed nothing (e.g., OCR read page chrome as a card title). */
+    fun noteUnresponsiveSpot(x: Int, y: Int) {
+        if (screen == Screen.LIST) rememberSpot(x, y)
+    }
+
     fun noteAutoOpenFilter() { autoOpenFilterAttempted = true }
+
+    /**
+     * True when OCR still shows a note detail page (comment bar or its like/collect/comment row), used to notice that
+     * the hardware Back key didn't actually leave the note (ColorOS does not map Esc to Back).
+     */
+    fun looksLikeNoteDetail(lines: List<String>): Boolean {
+        if (lines.isEmpty()) return false
+        val joined = lines.joinToString(" ")
+        if (NOTE_DETAIL_MARKERS.any { joined.contains(it) }) return true
+        return joined.contains("点赞") && joined.contains("收藏")
+    }
+
+    /**
+     * A tap on the search list opened a note even though the card-box heuristic didn't match it (right column cards
+     * reach near the screen edge on 1080-wide phones; a tap at x≈948 opened a note on OPPO, 2026-12-21). OCR shows the
+     * note detail; remember the tap so the card stays locked and switch to DETAIL.
+     */
+    fun enterDetailFromTap(x: Int?, y: Int?) {
+        if (screen != Screen.LIST) return
+        if (x != null && y != null) rememberSpot(x, y)
+        lastExitHadSingleSendTap = false
+        enterDetail()
+    }
+
+    /** True when a plan wait targets the note detail's comment bar/prompt (「说点什么」). */
+    fun isCommentPromptWait(text: String): Boolean {
+        val t = text.trim()
+        return t.isNotEmpty() && (t.contains("说点什么") || t.contains("评论") || t.lowercase().contains("comment"))
+    }
+
+    /**
+     * Why the screen shows an unavailable note or the author-profile redirect (「当前内容无法展示」/「跳转Ta的主页」/
+     * 作者主页) while waiting for the comment bar, or null. The comment bar never appears there, so the loop goes back
+     * to the list and skips the note instead of waiting until a manual hand-back (OPPO PAAM00, 2026-12-21).
+     */
+    fun unavailableNoteReason(lines: List<String>): String? {
+        if (lines.isEmpty()) return null
+        val joined = lines.joinToString(" ")
+        DEAD_NOTE_MARKERS.firstOrNull { joined.contains(it) }?.let { return it }
+        if (PROFILE_MARKERS.all { joined.contains(it) }) return "作者主页"
+        return null
+    }
+
+    /**
+     * Blocks a plan OCR tap that would undo already-applied search filters (e.g. a stale `tap "全部"` line the model
+     * echoed with WAIT after the panel was collapsed), so the loop re-asks the model instead of reopening the panel.
+     */
+    fun staleOcrTapReason(words: String): String? {
+        val w = words.trim()
+        if (w.isEmpty()) return null
+        if (screen == Screen.FILTERING) {
+            val pending = pendingFilterChips
+            val doneHit = filterChips.firstOrNull { it.dim in chipsDone && w.contains(it.label) }
+            if (doneHit != null) {
+                return if (pending.isNotEmpty()) {
+                    "${FILTER_CHIPS_PREFIX}「${doneHit.label}」 is already selected. " +
+                        "Still to select: ${pending.joinToString()}. Tap「${pending.first().label}」now."
+                } else {
+                    "${FILTER_DONE_PREFIX}All filter options are already selected. " +
+                        "Tap '^ 收起' at the bottom-right of the filter panel to return to the list now."
+                }
+            }
+            return null
+        }
+        if (screen != Screen.LIST || !hasFilterTask || !filtersApplied) return null
+        val isFilterWord = w.contains("全部") || w.contains("收起") || w.contains("筛选") ||
+            filterChips.any { w.contains(it.label) }
+        if (!isFilterWord) return null
+        return "${FILTER_DONE_PREFIX}Search filters are ALREADY applied and collapsed; do NOT tap「$w」again. " +
+            "Open an unvisited note card below or execute SWIPE_UP."
+    }
 
     private fun stateSnapshot(): String =
         "$screen|$albumState|$panelConfirmed|${chipsDone.size}|$albumChecked|$openedCommentSheet|" +
@@ -472,9 +555,13 @@ class ListVisitTracker(
                     if (matched != null) {
                         val (chip, explicit) = matched
                         if (changed) panelConfirmed = true
-                        if (changed && (explicit || fromScript)) {
-                            currentFilterObservations[chip.slot] = Spot(x, y)
-                        }
+                        // Record an explicitly matched chip even when Shot.changed is false: OPPO's selected tint
+                        // (pink vs grey, <=15 luma) does not cross the 24 threshold, so a changed-only rule kept the
+                        // chip's learned coordinate one run behind the others.
+                        if (explicit || fromScript) currentFilterObservations[chip.slot] = Spot(x, y)
+                        // A chip's selected tint is too subtle for Shot.changed (pink vs grey differs by <=15 luma, 0
+                        // of 16830 pixels above the 24 threshold on OPPO), so the tap's semantic match itself completes
+                        // the option; requiring changed here leaves it pending forever once the panel reopens.
                         chipsDone += chip.dim
                         return
                     }
@@ -600,7 +687,9 @@ class ListVisitTracker(
                     }
                 }
             }
-            "back" -> if (changed) {
+            "back" -> if (stepText.contains(SKIP_NOTE_HINT)) {
+                returnToListFromDetail()
+            } else if (changed) {
                 if (albumState == AlbumState.PICKING_IMAGE) {
                     albumState = AlbumState.NONE
                     albumChecked = false
@@ -776,6 +865,13 @@ class ListVisitTracker(
         currentNoteObservations.clear()
     }
 
+    /** Leaves an unavailable/skipped note without counting a comment; its list spot stays locked in [visitedSpots]. */
+    private fun returnToListFromDetail() {
+        enterDetail()
+        screen = Screen.LIST
+        lastExitHadSingleSendTap = false
+    }
+
     private fun recordCommentText(raw: String) {
         val cleaned = raw.replace("\b", "").trim()
         if (cleaned.isEmpty()) return
@@ -814,6 +910,24 @@ class ListVisitTracker(
             return null
         }
 
+        if (screen == Screen.DETAIL && next.action == "type" && !openedCommentSheet && !commentedInCurrentDetail) {
+            return "${NEED_OPEN_COMMENT_PREFIX}The comment input box is NOT open yet! " +
+                "Locate and tap the bottom '说点什么…' comment bar on the screenshot first, then reply TYPE."
+        }
+        if (screen == Screen.DETAIL && next.action == "tap" && !openedCommentSheet && !commentedInCurrentDetail) {
+            val tx = next.x
+            val ty = next.y
+            val hint = shortStepHint(stepText)
+            val commentStep = hint.containsAny("发送", "相册", "缩略图", "完成(1)", "评论框", "评论输入")
+            val commentBar = tx != null && ty != null && isBottomCommentBar(tx, ty, stepText)
+            val videoComment = tx != null && ty != null && tx >= 850 && ty in 520..800 &&
+                hint.containsAny("评论", "comment")
+            if (commentStep && !commentBar && !videoComment) {
+                return "${NEED_OPEN_COMMENT_PREFIX}The comment input box is NOT open yet! " +
+                    "Locate and tap the bottom '说点什么…' comment bar on the screenshot first, then continue the comment flow."
+            }
+        }
+
         if (screen == Screen.DETAIL && next.action == "type" && commentedInCurrentDetail) {
             return if (requiresAlbumEmoji && albumState != AlbumState.ATTACHED) {
                 "${DUP_TYPE_PREFIX}Comment text is ALREADY typed on this note! Never TYPE a second time. " +
@@ -832,6 +946,10 @@ class ListVisitTracker(
         if (next.action == "open" && isInAppFlow()) {
             return "${NO_REOPEN_PREFIX}Already inside Xiaohongshu search flow! Do NOT reopen the app (OPEN would reset applied filters). " +
                 "Stay on the current screen, select an unvisited note card or swipe up."
+        }
+        if (screen == Screen.DETAIL && requiresAlbumEmoji && albumState == AlbumState.PICKING_IMAGE && !albumChecked && next.action == "back") {
+            return "${ALBUM_REQUIRED_PREFIX}You are on the album grid: finish choosing image #$albumEmojiPos first! " +
+                "Tap the top-right checkbox circle of image #$albumEmojiPos on screen, then tap red '完成(1)' at bottom-right."
         }
 
         if (next.action != "tap") return null
@@ -873,10 +991,29 @@ class ListVisitTracker(
                     "If the red '发送' button is still visible on screen, tap it; " +
                     "if the comment sheet already closed, tap the top-left '<' back arrow immediately to return to the list."
             }
+            // The comment is done and the sheet closed, but the note is still open: tapping its image/body opens
+            // XHS's full-screen image viewer (OPPO PAAM00, 2026-12-21), where the flow stalls. Only the top-left '<'
+            // back arrow (or a still-visible 发送 button) moves the run forward.
+            if (commentedInCurrentDetail && !openedCommentSheet && albumState != AlbumState.PICKING_IMAGE &&
+                y in CARD_MIN_Y..CARD_MAX_Y &&
+                !isBackCorner(x, y, stepText) && !isSendButton(x, y, stepText) && !isBottomCommentBar(x, y, stepText)
+            ) {
+                return "${STILL_IN_DETAIL_PREFIX}This note's comment is done and the comment sheet is closed. " +
+                    "Do NOT tap the note image or body. Locate and tap the top-left '<' back arrow to return to the results list now."
+            }
             return null
         }
 
         if (screen != Screen.LIST) return null
+        if (next.action == "tap") {
+            // After a scripted note finishes, the local model sometimes echoes a comment-flow plan line
+            // (发送/相册/完成…) with a made-up point on the results list; on OPPO it opened the AI summary card.
+            val hint = shortStepHint(stepText)
+            if (hint.containsAny("发送", "相册", "缩略图", "完成(1)", "评论框", "评论输入", "说点什么")) {
+                return "${LIST_STALE_COMMENT_PREFIX}You are on the search results list, not inside a note; " +
+                    "\"$hint\" belongs to a note's comment flow. Tap an unvisited note card below first."
+            }
+        }
         if (hasFilterTask && !filtersApplied && isCardSpot(x, y)) {
             return "${FILTER_OPEN_PREFIX}Search filters are NOT applied yet! " +
                 "Do NOT open notes before applying filters. Locate and tap top-left '全部 ≡' now."
@@ -902,9 +1039,21 @@ class ListVisitTracker(
             "tap a fully visible unvisited note card further down (y >= 250) or execute SWIPE_UP to gently scroll for new notes."
     }
 
+    /** Guard for TYPE on the search results list: a comment cannot be typed there (open a note first). */
+    fun guardListType(text: String): String? {
+        if (screen != Screen.LIST || searchKeyword.isBlank()) return null
+        val t = text.trim()
+        if (t.isEmpty() || t == searchKeyword) return null
+        return "${LIST_TYPE_PREFIX}A comment cannot be typed on the search results list. " +
+            "Tap an unvisited note card to open it, then tap '说点什么…' and TYPE there."
+    }
+
     private fun isBlockedTapInAlbumPicker(x: Int, y: Int, stepText: String): Boolean {
-        if (isAlbumDone(x, y, stepText)) return false
+        // Before image #N is selected even 完成(1) is disabled: tapping it changes nothing and stalls the flow.
+        if (isAlbumDone(x, y, stepText)) return true
         if (isBottomCommentBar(x, y, stepText)) return true
+        // Don't leave the picker before the required image is chosen (top-left ✕ / back arrow).
+        if (isBackCorner(x, y, stepText)) return true
         val hint = shortStepHint(stepText)
         if (x >= SEND_BTN_MIN_X && hint.containsAny("发送", "send")) return true
         if (hint.isBlank() && x in SEND_BTN_MIN_X..PICKING_SEND_ZONE_MAX_X && y in SEND_BTN_MIN_Y..PICKING_SEND_ZONE_MAX_Y) {
@@ -919,6 +1068,14 @@ class ListVisitTracker(
             "${TARGET_PREFIX}You already finished $completedCount/$targetCount comments. Reply with DONE immediately."
         previousReason.startsWith(SAME_NOTE_PREFIX) ->
             "${SAME_NOTE_PREFIX}Do NOT comment twice on this note. Locate and tap the top-left '<' back arrow right now to exit to the list."
+        previousReason.startsWith(STILL_IN_DETAIL_PREFIX) ->
+            "${STILL_IN_DETAIL_PREFIX}Do NOT tap the note image. Locate and tap the top-left '<' back arrow right now to return to the list."
+        previousReason.startsWith(LIST_TYPE_PREFIX) ->
+            "${LIST_TYPE_PREFIX}Do NOT reply TYPE on the list. Tap an unvisited note card below first."
+        previousReason.startsWith(LIST_STALE_COMMENT_PREFIX) ->
+            "${LIST_STALE_COMMENT_PREFIX}Do NOT run comment steps on the results list. Tap an unvisited note card below or reply SWIPE_UP."
+        previousReason.startsWith(NEED_OPEN_COMMENT_PREFIX) ->
+            "${NEED_OPEN_COMMENT_PREFIX}Tap the bottom '说点什么…' comment bar on the current screenshot right now, then TYPE the comment."
         previousReason.startsWith(DUP_TYPE_PREFIX) ->
             if (requiresAlbumEmoji && albumState != AlbumState.ATTACHED) {
                 "${DUP_TYPE_PREFIX}Never TYPE twice. Locate and tap the image/album icon on the bottom-left toolbar right now!"
@@ -975,6 +1132,8 @@ class ListVisitTracker(
                 append("\n- 【当前待办（仅此一步）】：筛选条件尚未设置！这一步**只执行 1 次 TAP，在当前截图中定位并点击左上角「全部 ≡」** 展开筛选面板，不要输出计划或做其他动作！")
             } else if (hasFilterTask && filtersApplied) {
                 append("\n- 【筛选状态】：小红书筛选条件已全部设置并收起完成！严禁再次点击顶部「全部 ≡」展开筛选面板，请直接点击下方未访问普通笔记或执行 SWIPE_UP。")
+            } else if (screen == Screen.LIST && !isTargetReached) {
+                append("\n- 【当前在搜索结果列表页】：请直接点开当前屏幕中一篇未访问的普通笔记卡片继续（不要在列表页等待「说点什么」；点击到不可展示的笔记会自动返回并跳过）。")
             }
             if (screen == Screen.DETAIL && albumState == AlbumState.PICKING_IMAGE) {
                 if (albumChecked) {
@@ -1075,9 +1234,26 @@ class ListVisitTracker(
             LearnedCoordStore.Slots.SEND_ATTACHED,
         )
 
+        /** Step hint for the automatic Back that leaves an unavailable note (「当前内容无法展示」) without commenting. */
+        const val SKIP_NOTE_HINT = "跳过不可展示笔记"
+        private val DEAD_NOTE_MARKERS = listOf(
+            "当前内容无法展示", "内容无法展示", "笔记无法展示", "该内容无法展示",
+            "笔记已被删除", "内容已被删除", "笔记已删除", "内容已删除",
+            "笔记不存在", "内容不存在", "作者已删除", "笔记已失效", "内容已失效",
+            "无法查看该内容", "跳转Ta的主页", "跳转ta的主页",
+        )
+        private val PROFILE_MARKERS = listOf("粉丝", "获赞")
+        private val NOTE_DETAIL_MARKERS = listOf(
+            "说点什么", "留下你的想法", "有话要说", "爱评论的人", "快来评论", "留下你的评论",
+        )
+
         const val REVISIT_PREFIX = "Not done: card near "
         const val TARGET_PREFIX = "Not done: target reached — "
         const val SAME_NOTE_PREFIX = "Not done: already commented on this note — "
+        const val STILL_IN_DETAIL_PREFIX = "Not done: still inside the commented note — "
+        const val LIST_TYPE_PREFIX = "Not done: comment typed on the list — "
+        const val LIST_STALE_COMMENT_PREFIX = "Not done: comment step on the list — "
+        const val NEED_OPEN_COMMENT_PREFIX = "Not done: comment input box not open — "
         const val DUP_TYPE_PREFIX = "Not done: comment already typed — "
         const val ALBUM_REQUIRED_PREFIX = "Not done: album emoji image required — "
         const val ALBUM_DONE_REQUIRED_PREFIX = "Not done: album image already selected (max 1) — "
@@ -1104,6 +1280,48 @@ class ListVisitTracker(
             goal.contains("小红书搜索留痕") || goal.contains("XHS Search & Comment") || goal.contains("小红书") ->
                 "xhs_search_comment"
             else -> ""
+        }
+
+        /**
+         * The filter panel lays out each dimension's chips left to right in this fixed order (same as PresetRegistry).
+         * Redmi M2102J2SC's ML Kit misread 「已看过」 as 「未看过」, so OCR saw 「未看过」 in two places in the same row.
+         */
+        private val FILTER_DIM_OPTIONS = mapOf(
+            "排序依据" to listOf("综合", "最新", "最多点赞", "最多评论", "最多收藏"),
+            "笔记类型" to listOf("不限", "视频", "图文", "直播"),
+            "发布时间" to listOf("不限", "一天内", "一周内", "半年内"),
+            "搜索范围" to listOf("不限", "已看过", "未看过", "已关注"),
+            "位置距离" to listOf("不限", "同城", "附近"),
+            "Sort By" to listOf("综合", "最新", "最多点赞", "最多评论", "最多收藏"),
+            "Note Type" to listOf("不限", "视频", "图文", "直播"),
+            "Publish Time" to listOf("不限", "一天内", "一周内", "半年内"),
+            "Search Scope" to listOf("不限", "已看过", "未看过", "已关注"),
+            "Location Distance" to listOf("不限", "同城", "附近"),
+        )
+
+        /**
+         * Resolves an ambiguous OCR hit for filter chip [label] of dimension [dim]. When the engine reads a
+         * neighbouring chip as the target words, the candidates sit in the same row; chips keep the panel's
+         * left-to-right option order, so the option's index points at the right line. Null if the row doesn't
+         * line up with the known options (the model decides then).
+         */
+        fun pickFilterChipSpot(
+            dim: String,
+            label: String,
+            spots: List<TapText.Found.At>,
+            lines: List<TextLine>,
+        ): TapText.Found.At? {
+            val options = FILTER_DIM_OPTIONS[dim.trim()] ?: return null
+            val index = options.indexOf(label.trim())
+            if (index < 0 || spots.isEmpty()) return null
+            val refY = spots.first().y
+            val refH = lines.minByOrNull { abs(it.cy - refY) }?.height ?: return null
+            val tolerance = maxOf(12.0, refH * 0.75)
+            val row = lines.filter { abs(it.cy - refY) <= tolerance }.sortedBy { it.left }
+            if (row.size != options.size) return null
+            val line = row.getOrNull(index) ?: return null
+            if (approxFind(norm(line.text), norm(label), maxEdits = 2) == null) return null
+            return TapText.Found.At(line.cx, line.cy)
         }
 
         /** Parses target count, search keyword, filter flag, album emoji config, AI prompt, and comment pool from a rendered preset goal. */

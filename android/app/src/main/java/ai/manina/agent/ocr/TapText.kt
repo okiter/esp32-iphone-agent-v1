@@ -29,24 +29,89 @@ object TapText {
         val want = norm(target)
         if (want.isEmpty() || w <= 0 || h <= 0) return Found.None
         val exact = lines.filter { norm(it.text) == want }
-        val hits = exact.ifEmpty { lines.filter { norm(it.text).contains(want) } }
-        val spots = hits.map { spot(want, it, h) }
+        val hits = distinct(exact.ifEmpty { lines.filter { norm(it.text).contains(want) } })
+        if (hits.isNotEmpty()) {
+            val spots = hits.map { spot(want, it, h, start = -1) }
+            return when (spots.size) {
+                1 -> spots[0]
+                else -> Found.Several(spots.take(4))
+            }
+        }
+        // No exact/containing line: accept a line within one OCR edit (e.g. 「最薪」 for 「最新」) when it is the
+        // closest match, so plan lines like tap "搜索" work with ML Kit's occasional one-character CJK misreads.
+        val wantLen = want.codePointCount(0, want.length)
+        if (wantLen < 2) return Found.None
+        var fuzzy = lines.mapNotNull { line ->
+            val t = norm(line.text)
+            if (t.isEmpty()) return@mapNotNull null
+            approxFind(t, want, maxEdits = 1)?.let { (edits, start) -> Triple(line, edits, start) }
+        }
+        if (fuzzy.isEmpty()) {
+            // ColorOS/OPPO ML Kit sometimes reads a two-character control with an extra/wrong glyph (「搜索」 ->
+            // 「搜投素」, distance 2). Allow a second edit only for a near-length line anchored on the first or last
+            // character of the target, so unrelated lines cannot match.
+            fuzzy = lines.mapNotNull { line ->
+                val t = norm(line.text)
+                if (t.isEmpty()) return@mapNotNull null
+                val tlen = t.codePointCount(0, t.length)
+                if (kotlin.math.abs(tlen - wantLen) > 1) return@mapNotNull null
+                val firstSame = t.codePointAt(0) == want.codePointAt(0)
+                val lastSame = t.codePointBefore(t.length) == want.codePointBefore(want.length)
+                if (!firstSame && !lastSame) return@mapNotNull null
+                approxFind(t, want, maxEdits = 2)?.let { (edits, start) -> Triple(line, edits, start) }
+            }
+        }
+        if (fuzzy.isEmpty()) return Found.None
+        val minEdits = fuzzy.minOf { it.second }
+        val best = fuzzy.filter { it.second == minEdits }
+        val spots = distinct(best.map { it.first }).map { line ->
+            val start = best.first { it.first == line }.third
+            spot(want, line, h, start = start)
+        }
         return when (spots.size) {
-            0 -> Found.None
             1 -> spots[0]
             else -> Found.Several(spots.take(4))
         }
     }
 
-    private fun spot(want: String, line: TextLine, h: Int): Found.At {
+    /**
+     * One line per visual spot. ML Kit on some phones reports the same control twice as overlapping boxes (Xiaomi
+     * M2102J2SC: the filter chip 「未看过」 came back in 2 places at the same spot, so OCR refused to tap it).
+     * Lines with genuinely different places (two separate buttons) stay apart.
+     */
+    private fun distinct(lines: List<TextLine>): List<TextLine> {
+        val kept = mutableListOf<TextLine>()
+        for (l in lines) {
+            val duplicate = kept.any { k ->
+                val h = maxOf(1, maxOf(l.height, k.height))
+                val nearCenter = kotlin.math.abs(l.cx - k.cx) <= h * 1.5 && kotlin.math.abs(l.cy - k.cy) <= h * 0.6
+                val ix = maxOf(0, minOf(l.right, k.right) - maxOf(l.left, k.left))
+                val iy = maxOf(0, minOf(l.bottom, k.bottom) - maxOf(l.top, k.top))
+                val inter = ix.toLong() * iy
+                val smaller = minOf(
+                    (l.right - l.left).toLong() * maxOf(1, l.height),
+                    (k.right - k.left).toLong() * maxOf(1, k.height),
+                )
+                nearCenter || (smaller > 0 && inter * 2 >= smaller)
+            }
+            if (!duplicate) kept += l
+        }
+        return kept
+    }
+
+    private fun spot(want: String, line: TextLine, h: Int, start: Int): Found.At {
         val text = norm(line.text)
         val len = text.codePointCount(0, text.length)
         val wantLen = want.codePointCount(0, want.length)
         var x = line.cx
-        val at = text.indexOf(want)
-        if (at >= 0 && len > wantLen) {
-            val start = text.codePointCount(0, at)
+        if (start >= 0 && len > wantLen && kotlin.math.abs(len - wantLen) > 1) {
             x = line.left + (line.right - line.left) * (start + wantLen / 2.0) / len
+        } else if (start < 0) {
+            val at = text.indexOf(want)
+            if (at >= 0 && len > wantLen) {
+                val atCp = text.codePointCount(0, at)
+                x = line.left + (line.right - line.left) * (atCp + wantLen / 2.0) / len
+            }
         }
         var y = line.cy
         // a tab's label under its icon at the screen's foot: the tap goes on the icon
@@ -58,6 +123,7 @@ object TapText {
     fun miss(target: String, found: Found): String = when (found) {
         is Found.At -> ""
         Found.None -> "no \"$target\" read on this screen"
-        is Found.Several -> "\"$target\" shows in ${found.spots.size} places"
+        is Found.Several -> "\"$target\" shows in ${found.spots.size} places (" +
+            found.spots.joinToString(", ") { "${it.x.toInt()},${it.y.toInt()}" } + ")"
     }
 }

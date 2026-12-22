@@ -336,8 +336,13 @@ class TaskService : Service() {
             "mouse" -> MousePointer(
                 board, app.mouseCalibration() ?: throw IllegalStateException(getString(R.string.need_calibration)),
                 frame = { capture.freshFrame() }, arrowScale = resources.displayMetrics.densityDpi / 480f,
+                gentleSwipe = gentleSwipe,
             )
-            else -> AbsPointer(board, if (gentleSwipe) ai.manina.agent.board.HidCommands.GENTLE_SWIPE_STEP else ai.manina.agent.board.HidCommands.SWIPE_STEP)
+            else -> AbsPointer(
+                board,
+                if (gentleSwipe) ai.manina.agent.board.HidCommands.GENTLE_SWIPE_STEP else ai.manina.agent.board.HidCommands.SWIPE_STEP,
+                if (gentleSwipe) ai.manina.agent.board.HidCommands.GENTLE_SWIPE_HOLD_MS else 0L,
+            )
         }
         Log.i(TAG, "pointer mode: ${pointer.name}")
         return BoardPhone(this, BleBoard(this, board, pointer), capture)

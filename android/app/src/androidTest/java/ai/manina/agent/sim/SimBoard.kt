@@ -61,6 +61,12 @@ class SimBoard(private val device: UiDevice) : Board {
         key(KeyEvent.KEYCODE_V, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON)
     }
 
+    override suspend fun backspace(count: Int) {
+        if (count <= 0) return
+        note("backspace $count")
+        repeat(count) { key(KeyEvent.KEYCODE_DEL, 0) }
+    }
+
     override suspend fun back() { note("back"); device.pressBack() }
 
     override suspend fun home(): Boolean { note("home"); return device.pressHome() }

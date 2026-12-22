@@ -209,6 +209,7 @@ class ListVisitTrackerTest {
         var actCalls = 0
         val goalsSeen = mutableListOf<String>()
         val historiesSeen = mutableListOf<String>()
+        val plansSeen = mutableListOf<String>()
 
         override suspend fun plan(goal: String, image: String, runId: String, ask: Ask): String =
             if (ask.kind == "type") typeQueue.removeAt(0) else "1. 依次评论并翻页"
@@ -217,6 +218,7 @@ class ListVisitTrackerTest {
             actCalls++
             goalsSeen += goal
             historiesSeen += history
+            plansSeen += plan
             return readAct(actQueue.removeAt(0))
         }
     }
@@ -225,6 +227,8 @@ class ListVisitTrackerTest {
         """{"op":"TAP","op_prob":0.95,"step":"s","step_text":"$stepText","point":{"x":$x,"y":$y},"present_prob":0.95}"""
 
     private val typeJson = """{"op":"TYPE","op_prob":0.95,"step":"s","step_text":"type comment"}"""
+    private val lowConfidenceJson =
+        """{"op":"TAP","op_prob":0.47,"step":"s","step_text":"未在当前屏幕找到目标“相册右下角的完成按钮”（op_prob=0.47 < 0.75）","point":{"x":948,"y":788},"present_prob":0.9}"""
     private val doneJson = """{"op":"DONE","op_prob":0.95,"step":"done","answer":"ok"}"""
 
     @Test fun runLoopAutoSwipesUpWhenModelStubbornlyRetapsVisitedLastCard() = runTest {
@@ -518,6 +522,792 @@ class ListVisitTrackerTest {
             ),
             phone4.did,
         )
+    }
+
+    @Test fun runLoopRecoversFromStaleListTypeWithMinimalPlanAfterScriptedNote() = runTest {
+        val kv = MemoryKV()
+        val coordStore = LearnedCoordStore(kv, deviceKey = "CustomPhone_D")
+        val scope = coordStore.scopeKey("xhs_search_comment", 1200, 2600)
+        val learned = mapOf(
+            LearnedCoordStore.Slots.ALBUM_ICON to ListVisitTracker.Spot(240, 790),
+            LearnedCoordStore.Slots.albumCheckbox(2) to ListVisitTracker.Spot(520, 310),
+            LearnedCoordStore.Slots.ALBUM_DONE to ListVisitTracker.Spot(840, 915),
+            LearnedCoordStore.Slots.SEND_ATTACHED to ListVisitTracker.Spot(850, 720),
+            LearnedCoordStore.Slots.DETAIL_BACK to ListVisitTracker.Spot(75, 95),
+        )
+        repeat(3) { learned.forEach { (slot, spot) -> coordStore.commitRun(scope, mapOf(slot to listOf(spot))) } }
+
+        val rendered = PresetRenderer.render(
+            PresetRegistry.xhsSearchComment,
+            mapOf(
+                "keyword" to "露营",
+                "comment_count" to "2",
+                "comments" to "好棒",
+                "emoji_mode" to "custom_album",
+                "emoji_pos" to "2",
+            ),
+            zh = true,
+        )
+        val phone = MovingPhone(frameW = 1200, frameH = 2600)
+        val brain = ScriptedBrain(
+            typed = listOf("露营"),
+            typeJson,                               // search keyword via the model
+            tapJson(890, 90, "点击 搜索"),           // confirm search
+            tapJson(280, 710, "打开第 1 篇笔记"),    // open card 1
+            tapJson(260, 930, "点击底部 说点什么"),  // open comment sheet -> note 1 runs scripted
+            typeJson,                               // stale plan line echoed on the list
+            typeJson,                               // re-ask 1
+            typeJson,                               // re-ask 2
+            tapJson(700, 500, "打开下一篇笔记"),     // recovery one-line plan -> next card
+            tapJson(246, 948, "点击 说点什么"),      // note 2 comment sheet -> scripted, target reached
+        )
+        val state = RunLoop(
+            brain,
+            phone,
+            rendered.goal,
+            startHome = false,
+            coordStore = coordStore,
+            coordIntentKey = "xhs_search_comment",
+            listTracker = ListVisitTracker.forPresetGoal(rendered.goal, coordStore, "xhs_search_comment"),
+        ).run()
+        assertEquals("done", state.status)
+        assertTrue(brain.historiesSeen.contains(""))
+        assertTrue(phone.did.contains("tap 700,500"))
+        assertTrue(phone.did.contains("tap 246,948"))
+        assertEquals(2, state.steps.count { it.action == "type" && it.value == "好棒" })
+    }
+
+    @Test fun runLoopFallsBackToOtherColumnWhenModelKeepsPickingVisitedCard() = runTest {
+        val kv = MemoryKV()
+        val coordStore = LearnedCoordStore(kv, deviceKey = "CustomPhone_E")
+        val scope = coordStore.scopeKey("xhs_search_comment", 1200, 2600)
+        val learned = mapOf(
+            LearnedCoordStore.Slots.ALBUM_ICON to ListVisitTracker.Spot(240, 790),
+            LearnedCoordStore.Slots.albumCheckbox(2) to ListVisitTracker.Spot(520, 310),
+            LearnedCoordStore.Slots.ALBUM_DONE to ListVisitTracker.Spot(840, 915),
+            LearnedCoordStore.Slots.SEND_ATTACHED to ListVisitTracker.Spot(850, 720),
+            LearnedCoordStore.Slots.DETAIL_BACK to ListVisitTracker.Spot(75, 95),
+        )
+        repeat(3) { learned.forEach { (slot, spot) -> coordStore.commitRun(scope, mapOf(slot to listOf(spot))) } }
+
+        val rendered = PresetRenderer.render(
+            PresetRegistry.xhsSearchComment,
+            mapOf(
+                "keyword" to "露营",
+                "comment_count" to "2",
+                "comments" to "好棒",
+                "emoji_mode" to "custom_album",
+                "emoji_pos" to "2",
+            ),
+            zh = true,
+        )
+        val phone = MovingPhone(frameW = 1200, frameH = 2600)
+        val visitedCard = tapJson(250, 762, "打开第 1 篇笔记")
+        val brain = ScriptedBrain(
+            typed = listOf("露营"),
+            typeJson,                               // search keyword
+            tapJson(890, 90, "点击 搜索"),
+            visitedCard,                            // open card 1
+            tapJson(260, 930, "点击底部 说点什么"),  // comment sheet -> note 1 runs scripted
+            typeJson,                               // stale comment line on the list
+            typeJson,                               // re-ask 1
+            typeJson,                               // re-ask 2
+            visitedCard,                            // recovery attempt 1: visited card
+            visitedCard,                            // recovery attempt 2: visited card
+            visitedCard,                            // recovery attempt 3: visited card
+            tapJson(260, 930, "点击底部 说点什么"),  // mirror tap opened card 2 -> comment sheet -> scripted, done
+        )
+        val state = RunLoop(
+            brain,
+            phone,
+            rendered.goal,
+            startHome = false,
+            coordStore = coordStore,
+            coordIntentKey = "xhs_search_comment",
+            listTracker = ListVisitTracker.forPresetGoal(rendered.goal, coordStore, "xhs_search_comment"),
+        ).run()
+        assertEquals("done", state.status)
+        // mirrored column of (250, 762) on the same row
+        assertTrue(phone.did.contains("tap 750,762"))
+        assertEquals(2, state.steps.count { it.action == "type" && it.value == "好棒" })
+    }
+
+    @Test fun blocksTypeOnNoteDetailUntilCommentSheetIsOpen() {
+        val tracker = ListVisitTracker(targetCount = 2, commentPool = listOf("好棒", "求链接"))
+        tracker.onAction(Action("tap", 500, 700), changed = true)
+        assertEquals(ListVisitTracker.Screen.DETAIL, tracker.screen)
+        val blocked = tracker.guard(Action("type", text = "好棒"))
+        assertNotNull(blocked)
+        assertTrue(blocked!!.startsWith(ListVisitTracker.NEED_OPEN_COMMENT_PREFIX))
+        assertTrue(tracker.insist(blocked).startsWith(ListVisitTracker.NEED_OPEN_COMMENT_PREFIX))
+        assertFalse(tracker.isCommentSheetOpen)
+        // Tapping the bottom comment bar opens the sheet; only then does TYPE pass the guard.
+        tracker.onAction(Action("tap", 250, 946), changed = true, majorChange = true, stepText = "点 说点什么")
+        assertTrue(tracker.isCommentSheetOpen)
+        assertNull(tracker.guard(Action("type", text = "好棒")))
+        tracker.onAction(Action("type", text = "好棒"), changed = true)
+        assertEquals(1, tracker.completedCount)
+    }
+
+    @Test fun runLoopOpensCommentBarViaOcrWhenModelEchoesTypeOnFreshDetail() = runTest {
+        val kv = MemoryKV()
+        val coordStore = LearnedCoordStore(kv, deviceKey = "CustomPhone_F")
+        val scope = coordStore.scopeKey("xhs_search_comment", 1200, 2600)
+        val learned = mapOf(
+            LearnedCoordStore.Slots.ALBUM_ICON to ListVisitTracker.Spot(240, 790),
+            LearnedCoordStore.Slots.albumCheckbox(2) to ListVisitTracker.Spot(520, 310),
+            LearnedCoordStore.Slots.ALBUM_DONE to ListVisitTracker.Spot(840, 915),
+            LearnedCoordStore.Slots.SEND_ATTACHED to ListVisitTracker.Spot(850, 720),
+            LearnedCoordStore.Slots.DETAIL_BACK to ListVisitTracker.Spot(75, 95),
+        )
+        repeat(3) { learned.forEach { (slot, spot) -> coordStore.commitRun(scope, mapOf(slot to listOf(spot))) } }
+
+        val rendered = PresetRenderer.render(
+            PresetRegistry.xhsSearchComment,
+            mapOf(
+                "keyword" to "露营",
+                "comment_count" to "2",
+                "comments" to "好棒",
+                "emoji_mode" to "custom_album",
+                "emoji_pos" to "2",
+            ),
+            zh = true,
+        )
+        val phone = MovingPhone(frameW = 1200, frameH = 2600)
+        val ocr = object : Ocr {
+            override suspend fun read(s: Shot): List<TextLine> =
+                // Only the fresh detail page after the recovery tap shows the bottom comment bar.
+                if (phone.did.lastOrNull() == "tap 700,500") {
+                    listOf(TextLine("说点什么...", 180, 2380, 620, 2440))
+                } else {
+                    emptyList()
+                }
+        }
+        val brain = ScriptedBrain(
+            typed = listOf("露营"),
+            typeJson,                               // search keyword via the model
+            tapJson(890, 90, "点击 搜索"),           // confirm search
+            tapJson(280, 710, "打开第 1 篇笔记"),    // open card 1
+            tapJson(260, 930, "点击底部 说点什么"),  // comment sheet -> note 1 runs scripted
+            typeJson,                               // stale plan line echoed on the list
+            typeJson,                               // re-ask 1
+            typeJson,                               // re-ask 2
+            tapJson(700, 500, "打开下一篇笔记"),     // recovery one-line plan -> next card
+            typeJson,                               // fresh detail: model echoes TYPE before opening the sheet
+            typeJson,                               // guard re-ask 1
+            typeJson,                               // guard re-ask 2
+        )
+        val state = RunLoop(
+            brain,
+            phone,
+            rendered.goal,
+            startHome = false,
+            ocr = ocr,
+            coordStore = coordStore,
+            coordIntentKey = "xhs_search_comment",
+            listTracker = ListVisitTracker.forPresetGoal(rendered.goal, coordStore, "xhs_search_comment"),
+        ).run()
+        assertEquals("done", state.status)
+        assertEquals(2, state.steps.count { it.action == "type" && it.value == "好棒" })
+        // OCR-located bottom comment bar: label spot raised to the tab-bar line (400, 2320) in the 1200x2600 frame.
+        assertTrue(phone.did.contains("tap 400,2320"))
+        // Album flow only ran once per note (no blind album taps while the comment sheet was still closed).
+        assertEquals(2, phone.did.count { it == "tap 240,790" })
+    }
+
+    @Test fun runLoopOpensCommentBarViaOcrWhenModelEchoesStaleAlbumTapOnFreshDetail() = runTest {
+        val kv = MemoryKV()
+        val coordStore = LearnedCoordStore(kv, deviceKey = "CustomPhone_J")
+        val scope = coordStore.scopeKey("xhs_search_comment", 1200, 2600)
+        val learned = mapOf(
+            LearnedCoordStore.Slots.ALBUM_ICON to ListVisitTracker.Spot(240, 790),
+            LearnedCoordStore.Slots.albumCheckbox(2) to ListVisitTracker.Spot(520, 310),
+            LearnedCoordStore.Slots.ALBUM_DONE to ListVisitTracker.Spot(840, 915),
+            LearnedCoordStore.Slots.SEND_ATTACHED to ListVisitTracker.Spot(850, 720),
+            LearnedCoordStore.Slots.DETAIL_BACK to ListVisitTracker.Spot(75, 95),
+        )
+        repeat(3) { learned.forEach { (slot, spot) -> coordStore.commitRun(scope, mapOf(slot to listOf(spot))) } }
+
+        val rendered = PresetRenderer.render(
+            PresetRegistry.xhsSearchComment,
+            mapOf(
+                "keyword" to "露营",
+                "comment_count" to "2",
+                "comments" to "好棒",
+                "emoji_mode" to "custom_album",
+                "emoji_pos" to "2",
+            ),
+            zh = true,
+        )
+        val phone = MovingPhone(frameW = 1200, frameH = 2600)
+        val ocr = object : Ocr {
+            override suspend fun read(s: Shot): List<TextLine> =
+                if (phone.did.lastOrNull() == "tap 700,500") {
+                    listOf(TextLine("说点什么...", 180, 2380, 620, 2440))
+                } else {
+                    emptyList()
+                }
+        }
+        val staleAlbumDone = tapJson(948, 788, "点击相册右下角的完成按钮")
+        val brain = ScriptedBrain(
+            typed = listOf("露营"),
+            typeJson,                               // search keyword via the model
+            tapJson(890, 90, "点击 搜索"),           // confirm search
+            tapJson(280, 710, "打开第 1 篇笔记"),    // open card 1
+            tapJson(260, 930, "点击底部 说点什么"),  // comment sheet -> note 1 runs scripted
+            typeJson,                               // stale plan line echoed on the list
+            typeJson,                               // re-ask 1
+            typeJson,                               // re-ask 2
+            tapJson(700, 500, "打开下一篇笔记"),     // recovery one-line plan -> next card
+            staleAlbumDone,                         // fresh detail: model echoes old album-done tap
+            staleAlbumDone,                         // guard re-ask 1
+            staleAlbumDone,                         // guard re-ask 2
+        )
+        val state = RunLoop(
+            brain,
+            phone,
+            rendered.goal,
+            startHome = false,
+            ocr = ocr,
+            coordStore = coordStore,
+            coordIntentKey = "xhs_search_comment",
+            listTracker = ListVisitTracker.forPresetGoal(rendered.goal, coordStore, "xhs_search_comment"),
+        ).run()
+        assertEquals("done", state.status)
+        assertEquals(2, state.steps.count { it.action == "type" && it.value == "好棒" })
+        assertFalse("stale album tap must not reach the phone", phone.did.contains("tap 948,788"))
+        assertTrue(phone.did.contains("tap 400,2320"))
+    }
+
+    @Test fun runLoopRecoversFromLowConfidenceStaleCommentWaitOnListAndFreshDetail() = runTest {
+        val kv = MemoryKV()
+        val coordStore = LearnedCoordStore(kv, deviceKey = "CustomPhone_K")
+        val scope = coordStore.scopeKey("xhs_search_comment", 1200, 2600)
+        val learned = mapOf(
+            LearnedCoordStore.Slots.ALBUM_ICON to ListVisitTracker.Spot(240, 790),
+            LearnedCoordStore.Slots.albumCheckbox(2) to ListVisitTracker.Spot(520, 310),
+            LearnedCoordStore.Slots.ALBUM_DONE to ListVisitTracker.Spot(840, 915),
+            LearnedCoordStore.Slots.SEND_ATTACHED to ListVisitTracker.Spot(850, 720),
+            LearnedCoordStore.Slots.DETAIL_BACK to ListVisitTracker.Spot(75, 95),
+        )
+        repeat(3) { learned.forEach { (slot, spot) -> coordStore.commitRun(scope, mapOf(slot to listOf(spot))) } }
+
+        val rendered = PresetRenderer.render(
+            PresetRegistry.xhsSearchComment,
+            mapOf(
+                "keyword" to "露营",
+                "comment_count" to "2",
+                "comments" to "好棒",
+                "emoji_mode" to "custom_album",
+                "emoji_pos" to "2",
+            ),
+            zh = true,
+        )
+        val phone = MovingPhone(frameW = 1200, frameH = 2600)
+        val ocr = object : Ocr {
+            override suspend fun read(s: Shot): List<TextLine> =
+                if (phone.did.lastOrNull() == "tap 700,500") {
+                    listOf(TextLine("说点什么...", 180, 2380, 620, 2440))
+                } else {
+                    emptyList()
+                }
+        }
+        val brain = ScriptedBrain(
+            typed = listOf("露营"),
+            typeJson,                               // search keyword via the model
+            tapJson(890, 90, "点击 搜索"),           // confirm search
+            tapJson(280, 710, "打开第 1 篇笔记"),    // open card 1
+            tapJson(260, 930, "点击底部 说点什么"),  // comment sheet -> note 1 runs scripted
+            lowConfidenceJson,                      // stale comment step, low confidence wait on the list
+            tapJson(700, 500, "打开下一篇笔记"),     // recovery one-line plan -> next card
+            lowConfidenceJson,                      // stale comment step, low confidence wait on fresh detail
+        )
+        val state = RunLoop(
+            brain,
+            phone,
+            rendered.goal,
+            startHome = false,
+            ocr = ocr,
+            coordStore = coordStore,
+            coordIntentKey = "xhs_search_comment",
+            listTracker = ListVisitTracker.forPresetGoal(rendered.goal, coordStore, "xhs_search_comment"),
+        ).run()
+        assertEquals("done", state.status)
+        assertEquals(2, state.steps.count { it.action == "type" && it.value == "好棒" })
+        assertTrue(phone.did.contains("tap 700,500"))
+        assertTrue(phone.did.contains("tap 400,2320"))
+        assertFalse("stale low-confidence tap must not reach the phone", phone.did.contains("tap 948,788"))
+    }
+
+    @Test fun aiSummaryPageDetectionIgnoresSearchListWithInlineAiCard() {
+        assertTrue(
+            RunLoop.looksLikeAiSummaryPage(
+                listOf("问一问", "露营装备推荐", "ai总结7130人真实经验生成", "接着问点什么…"),
+            ),
+        )
+        // The search results list also shows a 「问一问」 tab and an inline AI 总结 card; it is NOT the AI page.
+        assertFalse(
+            RunLoop.looksLikeAiSummaryPage(
+                listOf("露营装备推荐", "搜索", "全部", "用户", "商品", "图片", "问一问", "ai总结7130人真实经验生成"),
+            ),
+        )
+    }
+
+    @Test fun locksUnresponsiveListSpotAsVisited() {
+        val tracker = ListVisitTracker(targetCount = 2, commentPool = listOf("好棒"), searchKeyword = "露营")
+        tracker.onAction(Action("type", text = "露营"), changed = true)
+        tracker.onAction(Action("tap", 875, 65), changed = true)
+        assertEquals(ListVisitTracker.Screen.LIST, tracker.screen)
+        assertNull(tracker.guard(Action("tap", 164, 272)))
+        tracker.noteUnresponsiveSpot(164, 272)
+        val blocked = tracker.guard(Action("tap", 164, 272))
+        assertNotNull(blocked)
+        assertTrue(blocked!!.startsWith(ListVisitTracker.REVISIT_PREFIX))
+    }
+
+    @Test fun runLoopSkipsSearchSuggestionBlockWhenRecoveringListChoice() = runTest {
+        val kv = MemoryKV()
+        val coordStore = LearnedCoordStore(kv, deviceKey = "CustomPhone_N")
+        val scope = coordStore.scopeKey("xhs_search_comment", 1200, 2600)
+        val learned = mapOf(
+            LearnedCoordStore.Slots.ALBUM_ICON to ListVisitTracker.Spot(240, 790),
+            LearnedCoordStore.Slots.albumCheckbox(2) to ListVisitTracker.Spot(520, 310),
+            LearnedCoordStore.Slots.ALBUM_DONE to ListVisitTracker.Spot(840, 915),
+            LearnedCoordStore.Slots.SEND_ATTACHED to ListVisitTracker.Spot(850, 720),
+            LearnedCoordStore.Slots.DETAIL_BACK to ListVisitTracker.Spot(75, 95),
+        )
+        repeat(3) { learned.forEach { (slot, spot) -> coordStore.commitRun(scope, mapOf(slot to listOf(spot))) } }
+
+        val rendered = PresetRenderer.render(
+            PresetRegistry.xhsSearchComment,
+            mapOf(
+                "keyword" to "露营",
+                "comment_count" to "2",
+                "comments" to "好棒",
+                "emoji_mode" to "custom_album",
+                "emoji_pos" to "2",
+            ),
+            zh = true,
+        )
+        val phone = MovingPhone(frameW = 1200, frameH = 2600)
+        val ocr = object : Ocr {
+            override suspend fun read(s: Shot): List<TextLine> =
+                // After the scripted note 1 back, the list shows a 大家都在搜 suggestion block in the left column.
+                if (phone.did.lastOrNull() == "tap 75,95") {
+                    listOf(
+                        TextLine("大家都在搜", 40, 270, 220, 310),
+                        TextLine("200元搞定露营装备清单", 40, 420, 300, 450),
+                        TextLine("川西包车怎么选认准这套配置清单", 560, 800, 940, 840),
+                    )
+                } else {
+                    emptyList()
+                }
+        }
+        val suggestionTap = tapJson(170, 435, "点击搜索结果中的第一篇笔记封面")
+        val brain = ScriptedBrain(
+            typed = listOf("露营"),
+            typeJson,                               // search keyword via the model
+            tapJson(890, 90, "点击 搜索"),           // confirm search
+            tapJson(280, 710, "打开第 1 篇笔记"),    // open card 1
+            tapJson(260, 930, "点击底部 说点什么"),  // comment sheet -> note 1 runs scripted
+            typeJson,                               // stale plan line echoed on the list
+            typeJson,                               // re-ask 1
+            typeJson,                               // re-ask 2
+            suggestionTap,                          // recovery prompt 1 -> 大家都在搜 block, rejected
+            suggestionTap,                          // recovery prompt 2 -> rejected
+            suggestionTap,                          // recovery prompt 3 -> rejected
+            tapJson(246, 948, "点击底部 说点什么"),  // OCR picks the right-column note below -> sheet -> scripted done
+        )
+        val state = RunLoop(
+            brain,
+            phone,
+            rendered.goal,
+            startHome = false,
+            ocr = ocr,
+            coordStore = coordStore,
+            coordIntentKey = "xhs_search_comment",
+            listTracker = ListVisitTracker.forPresetGoal(rendered.goal, coordStore, "xhs_search_comment"),
+        ).run()
+        assertEquals("done", state.status)
+        assertEquals(2, state.steps.count { it.action == "type" && it.value == "好棒" })
+        assertFalse("suggestion block candidate must not reach the phone", phone.did.contains("tap 170,435"))
+        assertTrue(phone.did.contains("tap 750,820"))
+    }
+
+    @Test fun detectsMergedFilterChipRowAsListChrome() {
+        assertTrue(RunLoop.isListChipRow("综合 最新 二手闲置 穷人版 一整套"))
+        assertTrue(RunLoop.isListChipRow("综合 最新 可购买 二手闲置"))
+        assertFalse(RunLoop.isListChipRow("收一些桌椅 #二手闲置 #户外桌椅"))
+        assertFalse(RunLoop.isListChipRow("露营装备推荐"))
+    }
+
+    @Test fun runLoopSkipsAiSummaryCardCandidatesWhenRecoveringListChoice() = runTest {
+        val kv = MemoryKV()
+        val coordStore = LearnedCoordStore(kv, deviceKey = "CustomPhone_L")
+        val scope = coordStore.scopeKey("xhs_search_comment", 1200, 2600)
+        val learned = mapOf(
+            LearnedCoordStore.Slots.ALBUM_ICON to ListVisitTracker.Spot(240, 790),
+            LearnedCoordStore.Slots.albumCheckbox(2) to ListVisitTracker.Spot(520, 310),
+            LearnedCoordStore.Slots.ALBUM_DONE to ListVisitTracker.Spot(840, 915),
+            LearnedCoordStore.Slots.SEND_ATTACHED to ListVisitTracker.Spot(850, 720),
+            LearnedCoordStore.Slots.DETAIL_BACK to ListVisitTracker.Spot(75, 95),
+        )
+        repeat(3) { learned.forEach { (slot, spot) -> coordStore.commitRun(scope, mapOf(slot to listOf(spot))) } }
+
+        val rendered = PresetRenderer.render(
+            PresetRegistry.xhsSearchComment,
+            mapOf(
+                "keyword" to "露营",
+                "comment_count" to "2",
+                "comments" to "好棒",
+                "emoji_mode" to "custom_album",
+                "emoji_pos" to "2",
+            ),
+            zh = true,
+        )
+        val phone = MovingPhone(frameW = 1200, frameH = 2600)
+        val ocr = object : Ocr {
+            override suspend fun read(s: Shot): List<TextLine> =
+                // After the scripted note 1 back, the list screen shows the inline AI 总结 card above the note cards.
+                if (phone.did.lastOrNull() == "tap 75,95") {
+                    listOf(
+                        TextLine("ai总结7130人真实经验生成", 60, 520, 460, 560),
+                        TextLine("露营装备从扎营到做饭都覆盖了新手和过夜党", 40, 200, 500, 260),
+                        TextLine("综合 最新 二手闲置 穷人版 一整套", 20, 600, 520, 640),
+                        TextLine("12.20实况｜雪超厚｜琉璃坝速去下山都", 40, 910, 500, 950),
+                    )
+                } else {
+                    emptyList()
+                }
+        }
+        val aiCardTap = tapJson(250, 300, "点击搜索结果中的第一篇笔记封面")
+        val chipRowTap = tapJson(443, 574, "点击搜索结果中的第一篇笔记封面")
+        val brain = ScriptedBrain(
+            typed = listOf("露营"),
+            typeJson,                               // search keyword via the model
+            tapJson(890, 90, "点击 搜索"),           // confirm search
+            tapJson(280, 710, "打开第 1 篇笔记"),    // open card 1
+            tapJson(260, 930, "点击底部 说点什么"),  // comment sheet -> note 1 runs scripted
+            typeJson,                               // stale plan line echoed on the list
+            typeJson,                               // re-ask 1
+            typeJson,                               // re-ask 2
+            aiCardTap,                              // recovery prompt 1 -> inside AI 总结 card, rejected
+            chipRowTap,                             // recovery prompt 2 -> merged filter chip row, rejected
+            aiCardTap,                              // recovery prompt 3 -> rejected
+            tapJson(246, 948, "点击底部 说点什么"),  // OCR picks the real card title below the AI card -> sheet -> scripted done
+        )
+        val state = RunLoop(
+            brain,
+            phone,
+            rendered.goal,
+            startHome = false,
+            ocr = ocr,
+            coordStore = coordStore,
+            coordIntentKey = "xhs_search_comment",
+            listTracker = ListVisitTracker.forPresetGoal(rendered.goal, coordStore, "xhs_search_comment"),
+        ).run()
+        assertEquals("done", state.status)
+        assertEquals(2, state.steps.count { it.action == "type" && it.value == "好棒" })
+        assertFalse("AI summary card candidate must not reach the phone", phone.did.contains("tap 250,300"))
+        assertFalse("merged filter chip row must not reach the phone", phone.did.contains("tap 443,574"))
+        // OCR title at cy=930 (just below CARD_MAX_Y) is tapped at the clamped y=890 in that card column.
+        assertTrue(phone.did.contains("tap 270,890"))
+    }
+
+    @Test fun runLoopSwipesGentlyWhenRecoveryCandidatesAreAllVisited() = runTest {
+        val kv = MemoryKV()
+        val coordStore = LearnedCoordStore(kv, deviceKey = "CustomPhone_M")
+        val scope = coordStore.scopeKey("xhs_search_comment", 1200, 2600)
+        val learned = mapOf(
+            LearnedCoordStore.Slots.ALBUM_ICON to ListVisitTracker.Spot(240, 790),
+            LearnedCoordStore.Slots.albumCheckbox(2) to ListVisitTracker.Spot(520, 310),
+            LearnedCoordStore.Slots.ALBUM_DONE to ListVisitTracker.Spot(840, 915),
+            LearnedCoordStore.Slots.SEND_ATTACHED to ListVisitTracker.Spot(850, 720),
+            LearnedCoordStore.Slots.DETAIL_BACK to ListVisitTracker.Spot(75, 95),
+        )
+        repeat(3) { learned.forEach { (slot, spot) -> coordStore.commitRun(scope, mapOf(slot to listOf(spot))) } }
+
+        val rendered = PresetRenderer.render(
+            PresetRegistry.xhsSearchComment,
+            mapOf(
+                "keyword" to "露营",
+                "comment_count" to "3",
+                "comments" to "好棒",
+                "emoji_mode" to "custom_album",
+                "emoji_pos" to "2",
+            ),
+            zh = true,
+        )
+        val phone = MovingPhone(frameW = 1200, frameH = 2600)
+        val visitLeft = tapJson(280, 710, "打开第 1 篇笔记")
+        val visitRight = tapJson(720, 710, "打开第 2 篇笔记")
+        val brain = ScriptedBrain(
+            typed = listOf("露营"),
+            typeJson,                               // search keyword via the model
+            tapJson(890, 90, "点击 搜索"),           // confirm search
+            visitLeft,                              // open card 1
+            tapJson(260, 930, "点击底部 说点什么"),  // comment sheet -> note 1 runs scripted
+            visitRight,                             // open card 2
+            tapJson(260, 930, "点击底部 说点什么"),  // comment sheet -> note 2 runs scripted
+            typeJson,                               // stale plan line echoed on the list
+            typeJson,                               // re-ask 1
+            typeJson,                               // re-ask 2
+            visitLeft,                              // recovery prompt 1 -> visited card, rejected
+            visitLeft,                              // recovery prompt 2 -> rejected
+            visitLeft,                              // recovery prompt 3 -> rejected (mirror right is visited too)
+            tapJson(280, 700, "打开第 3 篇笔记"),     // after the gentle swipe fallback: next unvisited card
+            tapJson(260, 930, "点击底部 说点什么"),  // comment sheet -> note 3 runs scripted, target reached
+        )
+        val state = RunLoop(
+            brain,
+            phone,
+            rendered.goal,
+            startHome = false,
+            coordStore = coordStore,
+            coordIntentKey = "xhs_search_comment",
+            listTracker = ListVisitTracker.forPresetGoal(rendered.goal, coordStore, "xhs_search_comment"),
+        ).run()
+        assertEquals("done", state.status)
+        assertEquals(3, state.steps.count { it.action == "type" && it.value == "好棒" })
+        assertTrue(phone.did.contains("swipe up"))
+        assertTrue(phone.did.contains("tap 280,700"))
+    }
+
+    @Test fun runLoopSkipsProductPromotionNoteWhoseDetailPageHasNoCommentBar() = runTest {
+        val kv = MemoryKV()
+        val coordStore = LearnedCoordStore(kv, deviceKey = "CustomPhone_G")
+        val scope = coordStore.scopeKey("xhs_search_comment", 1200, 2600)
+        val learned = mapOf(
+            LearnedCoordStore.Slots.ALBUM_ICON to ListVisitTracker.Spot(240, 790),
+            LearnedCoordStore.Slots.albumCheckbox(2) to ListVisitTracker.Spot(520, 310),
+            LearnedCoordStore.Slots.ALBUM_DONE to ListVisitTracker.Spot(840, 915),
+            LearnedCoordStore.Slots.SEND_ATTACHED to ListVisitTracker.Spot(850, 720),
+            LearnedCoordStore.Slots.DETAIL_BACK to ListVisitTracker.Spot(75, 95),
+        )
+        repeat(3) { learned.forEach { (slot, spot) -> coordStore.commitRun(scope, mapOf(slot to listOf(spot))) } }
+
+        val rendered = PresetRenderer.render(
+            PresetRegistry.xhsSearchComment,
+            mapOf(
+                "keyword" to "露营",
+                "comment_count" to "2",
+                "comments" to "好棒",
+                "emoji_mode" to "custom_album",
+                "emoji_pos" to "2",
+            ),
+            zh = true,
+        )
+        val phone = MovingPhone(frameW = 1200, frameH = 2600)
+        val ocr = object : Ocr {
+            override suspend fun read(s: Shot): List<TextLine> =
+                // The note opened at (700,500) is a product-promotion note: its bottom bar is a shop card, no comment box.
+                if (phone.did.lastOrNull() == "tap 700,500") {
+                    listOf(TextLine("购买同款 ¥155", 60, 900, 300, 940))
+                } else {
+                    emptyList()
+                }
+        }
+        val brain = ScriptedBrain(
+            typed = listOf("露营"),
+            typeJson,                               // search keyword via the model
+            tapJson(890, 90, "点击 搜索"),           // confirm search
+            tapJson(280, 710, "打开第 1 篇笔记"),    // open card 1
+            tapJson(260, 930, "点击底部 说点什么"),  // comment sheet -> note 1 runs scripted
+            typeJson,                               // stale plan line echoed on the list
+            typeJson,                               // re-ask 1
+            typeJson,                               // re-ask 2
+            tapJson(700, 500, "打开下一篇笔记"),     // recovery one-line plan -> product-promotion note
+            typeJson,                               // detail without comment bar: model echoes TYPE
+            typeJson,                               // guard re-ask 1
+            typeJson,                               // guard re-ask 2
+            tapJson(500, 500, "打开另一篇笔记"),     // after skipping the promo note: next regular card
+            tapJson(246, 948, "点击底部 说点什么"),  // comment sheet -> note 2 runs scripted, target reached
+        )
+        val state = RunLoop(
+            brain,
+            phone,
+            rendered.goal,
+            startHome = false,
+            ocr = ocr,
+            coordStore = coordStore,
+            coordIntentKey = "xhs_search_comment",
+            listTracker = ListVisitTracker.forPresetGoal(rendered.goal, coordStore, "xhs_search_comment"),
+        ).run()
+        assertEquals("done", state.status)
+        assertEquals(2, state.steps.count { it.action == "type" && it.value == "好棒" })
+        // Skipped the promo note via the learned '<' back (3 backs: note 1, promo skip, note 2);
+        // album flow ran only for the two commented notes.
+        assertEquals(3, phone.did.count { it == "tap 75,95" })
+        assertEquals(2, phone.did.count { it == "tap 240,790" })
+    }
+
+    @Test fun blocksStaleCommentStepTapBeforeCommentSheetOpens() {
+        val tracker = ListVisitTracker(targetCount = 2, commentPool = listOf("好棒", "求链接"))
+        tracker.onAction(Action("tap", 500, 700), changed = true)
+        assertEquals(ListVisitTracker.Screen.DETAIL, tracker.screen)
+        val blocked = tracker.guard(Action("tap", 948, 788), stepText = "点击相册右下角的完成按钮")
+        assertNotNull(blocked)
+        assertTrue(blocked!!.startsWith(ListVisitTracker.NEED_OPEN_COMMENT_PREFIX))
+        // Tapping the bottom comment bar opens the sheet and passes; once open, the send button passes too.
+        assertNull(tracker.guard(Action("tap", 250, 946), stepText = "点 说点什么"))
+        tracker.onAction(Action("tap", 250, 946), changed = true, majorChange = true, stepText = "点 说点什么")
+        assertTrue(tracker.isCommentSheetOpen)
+        assertNull(tracker.guard(Action("tap", 900, 700), stepText = "点击红色 发送"))
+    }
+
+    @Test fun blocksAlbumDoneBeforeImageSelected() {
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("好棒"),
+            requiresAlbumEmoji = true,
+            albumEmojiPos = 1,
+        )
+        tracker.onAction(Action("tap", 500, 700), changed = true)
+        tracker.onAction(Action("tap", 250, 946), changed = true, majorChange = true, stepText = "点 说点什么")
+        tracker.onAction(Action("type", text = "好棒"), changed = true)
+        tracker.onAction(Action("tap", 201, 528), changed = true, majorChange = true, stepText = "相册图标")
+        assertEquals(ListVisitTracker.AlbumState.PICKING_IMAGE, tracker.albumState)
+        val blocked = tracker.guard(Action("tap", 900, 951), stepText = "点击相册右下角的完成按钮")
+        assertNotNull(blocked)
+        assertTrue(blocked!!.startsWith(ListVisitTracker.ALBUM_REQUIRED_PREFIX))
+        // The first thumbnail's checkbox circle is allowed; after selecting it, 完成(1) is allowed too.
+        assertNull(tracker.guard(Action("tap", 278, 160), stepText = "点击第1张缩略图右上角的勾选圆圈"))
+        tracker.onAction(Action("tap", 278, 160), changed = true, stepText = "点击第1张缩略图右上角的勾选圆圈")
+        assertNull(tracker.guard(Action("tap", 900, 951), stepText = "点击相册右下角的完成按钮"))
+    }
+
+    @Test fun blocksStaleCommentStepTapOnSearchList() {
+        val tracker = ListVisitTracker(targetCount = 2, commentPool = listOf("好棒", "求链接"))
+        tracker.onAction(Action("tap", 500, 700), changed = true)
+        tracker.onAction(Action("tap", 250, 946), changed = true, majorChange = true, stepText = "点 说点什么")
+        tracker.onAction(Action("type", text = "好棒"), changed = true)
+        tracker.onAction(Action("tap", 900, 700), changed = true, majorChange = true, stepText = "点击红色 发送")
+        tracker.onAction(Action("tap", 50, 70), changed = true, majorChange = true, stepText = "返回列表")
+        assertEquals(ListVisitTracker.Screen.LIST, tracker.screen)
+        val blocked = tracker.guard(Action("tap", 896, 481), stepText = "s tap \"发送\"")
+        assertNotNull(blocked)
+        assertTrue(blocked!!.startsWith(ListVisitTracker.LIST_STALE_COMMENT_PREFIX))
+        assertTrue(tracker.insist(blocked).startsWith(ListVisitTracker.LIST_STALE_COMMENT_PREFIX))
+        // A regular card tap is still allowed.
+        assertNull(tracker.guard(Action("tap", 700, 500), stepText = "点击搜索结果中的第一篇笔记封面"))
+    }
+
+    @Test fun runLoopRecoversFromStaleCommentTapOnSearchList() = runTest {
+        val kv = MemoryKV()
+        val coordStore = LearnedCoordStore(kv, deviceKey = "CustomPhone_H")
+        val scope = coordStore.scopeKey("xhs_search_comment", 1200, 2600)
+        val learned = mapOf(
+            LearnedCoordStore.Slots.ALBUM_ICON to ListVisitTracker.Spot(240, 790),
+            LearnedCoordStore.Slots.albumCheckbox(2) to ListVisitTracker.Spot(520, 310),
+            LearnedCoordStore.Slots.ALBUM_DONE to ListVisitTracker.Spot(840, 915),
+            LearnedCoordStore.Slots.SEND_ATTACHED to ListVisitTracker.Spot(850, 720),
+            LearnedCoordStore.Slots.DETAIL_BACK to ListVisitTracker.Spot(75, 95),
+        )
+        repeat(3) { learned.forEach { (slot, spot) -> coordStore.commitRun(scope, mapOf(slot to listOf(spot))) } }
+
+        val rendered = PresetRenderer.render(
+            PresetRegistry.xhsSearchComment,
+            mapOf(
+                "keyword" to "露营",
+                "comment_count" to "2",
+                "comments" to "好棒",
+                "emoji_mode" to "custom_album",
+                "emoji_pos" to "2",
+            ),
+            zh = true,
+        )
+        val phone = MovingPhone(frameW = 1200, frameH = 2600)
+        val staleSend = tapJson(896, 481, "发送")
+        val brain = ScriptedBrain(
+            typed = listOf("露营"),
+            typeJson,                               // search keyword via the model
+            tapJson(890, 90, "点击 搜索"),           // confirm search
+            tapJson(280, 710, "打开第 1 篇笔记"),    // open card 1
+            tapJson(260, 930, "点击底部 说点什么"),  // comment sheet -> note 1 runs scripted
+            staleSend,                              // model echoes tap 发送 on the results list
+            staleSend,                              // guard re-ask 1
+            staleSend,                              // guard re-ask 2
+            tapJson(700, 500, "打开下一篇笔记"),     // recovery one-line plan -> next card
+            tapJson(246, 948, "点击底部 说点什么"),  // comment sheet -> note 2 runs scripted, target reached
+        )
+        val state = RunLoop(
+            brain,
+            phone,
+            rendered.goal,
+            startHome = false,
+            coordStore = coordStore,
+            coordIntentKey = "xhs_search_comment",
+            listTracker = ListVisitTracker.forPresetGoal(rendered.goal, coordStore, "xhs_search_comment"),
+        ).run()
+        assertEquals("done", state.status)
+        assertEquals(2, state.steps.count { it.action == "type" && it.value == "好棒" })
+        assertFalse("stale comment tap must not reach the phone", phone.did.contains("tap 896,481"))
+        assertTrue(phone.did.contains("tap 700,500"))
+    }
+
+    @Test fun runLoopSkipsAiSummaryPageWhenListTapLandsOnAiCard() = runTest {
+        val kv = MemoryKV()
+        val coordStore = LearnedCoordStore(kv, deviceKey = "CustomPhone_I")
+        val scope = coordStore.scopeKey("xhs_search_comment", 1200, 2600)
+        val learned = mapOf(
+            LearnedCoordStore.Slots.ALBUM_ICON to ListVisitTracker.Spot(240, 790),
+            LearnedCoordStore.Slots.albumCheckbox(2) to ListVisitTracker.Spot(520, 310),
+            LearnedCoordStore.Slots.ALBUM_DONE to ListVisitTracker.Spot(840, 915),
+            LearnedCoordStore.Slots.SEND_ATTACHED to ListVisitTracker.Spot(850, 720),
+            LearnedCoordStore.Slots.DETAIL_BACK to ListVisitTracker.Spot(75, 95),
+        )
+        repeat(3) { learned.forEach { (slot, spot) -> coordStore.commitRun(scope, mapOf(slot to listOf(spot))) } }
+
+        val rendered = PresetRenderer.render(
+            PresetRegistry.xhsSearchComment,
+            mapOf(
+                "keyword" to "露营",
+                "comment_count" to "2",
+                "comments" to "好棒",
+                "emoji_mode" to "custom_album",
+                "emoji_pos" to "2",
+            ),
+            zh = true,
+        )
+        val phone = MovingPhone(frameW = 1200, frameH = 2600)
+        val ocr = object : Ocr {
+            override suspend fun read(s: Shot): List<TextLine> =
+                // Tapping (896,481) opened Xiaohongshu's AI-summary page instead of a note detail.
+                if (phone.did.lastOrNull() == "tap 896,481") {
+                    listOf(
+                        TextLine("问一问", 400, 60, 520, 100),
+                        TextLine("ai总结7130人真实经验生成", 60, 180, 520, 240),
+                        TextLine("接着问点什么", 80, 900, 420, 950),
+                    )
+                } else {
+                    emptyList()
+                }
+        }
+        val brain = ScriptedBrain(
+            typed = listOf("露营"),
+            typeJson,                               // search keyword via the model
+            tapJson(890, 90, "点击 搜索"),           // confirm search
+            tapJson(280, 710, "打开第 1 篇笔记"),    // open card 1
+            tapJson(260, 930, "点击底部 说点什么"),  // comment sheet -> note 1 runs scripted
+            tapJson(896, 481, "点击搜索结果中的第一篇笔记封面"), // lands on the AI-summary page
+            tapJson(700, 500, "打开另一篇笔记"),     // after auto-returning to list: next regular card
+            tapJson(246, 948, "点击底部 说点什么"),  // comment sheet -> note 2 runs scripted, target reached
+        )
+        val state = RunLoop(
+            brain,
+            phone,
+            rendered.goal,
+            startHome = false,
+            ocr = ocr,
+            coordStore = coordStore,
+            coordIntentKey = "xhs_search_comment",
+            listTracker = ListVisitTracker.forPresetGoal(rendered.goal, coordStore, "xhs_search_comment"),
+        ).run()
+        assertEquals("done", state.status)
+        assertEquals(2, state.steps.count { it.action == "type" && it.value == "好棒" })
+        // AI summary page bounced back via the learned '<' (note 1, AI page skip, note 2 back = 3 backs).
+        assertEquals(3, phone.did.count { it == "tap 75,95" })
+        assertEquals(2, phone.did.count { it == "tap 240,790" })
     }
 
     @Test fun incompleteRunsDoNotLearnCoordinates() = runTest {
@@ -965,5 +1755,61 @@ class ListVisitTrackerTest {
             ),
             phone.did,
         )
+    }
+
+    @Test fun detectsUnavailableNoteAndLeavesItOnSkipBackHint() {
+        val tracker = ListVisitTracker(targetCount = 2, commentPool = listOf("话术1", "话术2"), searchKeyword = "")
+        tracker.onAction(Action("tap", 500, 700), changed = true)
+        assertEquals(ListVisitTracker.Screen.DETAIL, tracker.screen)
+        assertNotNull(tracker.unavailableNoteReason(listOf("当前内容无法展示", "跳转Ta的主页 · 2秒")))
+        assertNotNull(tracker.unavailableNoteReason(listOf("关注", "粉丝 12", "获赞 34")))
+        assertNull(tracker.unavailableNoteReason(listOf("说点什么...", "点赞", "收藏")))
+        assertTrue(tracker.isCommentPromptWait("说点什么"))
+        assertTrue(tracker.isCommentPromptWait("\"说点什么\" 8"))
+        assertFalse(tracker.isCommentPromptWait("发送"))
+        assertTrue(tracker.looksLikeNoteDetail(listOf("说点什么...", "点赞", "收藏", "评论 1")))
+        assertTrue(tracker.looksLikeNoteDetail(listOf("留下你的想法吧", "发送")))
+        assertFalse(tracker.looksLikeNoteDetail(listOf("全部", "用户", "商品", "图片")))
+        assertFalse(tracker.looksLikeNoteDetail(listOf("当前内容无法展示")))
+        // Back with the skip hint leaves the note without counting a comment, and the card stays locked as visited.
+        tracker.onAction(Action("back"), changed = false, majorChange = false, stepText = ListVisitTracker.SKIP_NOTE_HINT)
+        assertEquals(ListVisitTracker.Screen.LIST, tracker.screen)
+        assertEquals(0, tracker.completedCount)
+        assertNotNull(tracker.guard(Action("tap", 500, 700), "打开笔记"))
+    }
+
+    @Test fun guardListTypeBlocksCommentTypingOnSearchListOnly() {
+        val tracker = ListVisitTracker(targetCount = 1, commentPool = listOf("好"), searchKeyword = "露营")
+        tracker.onAction(Action("type", text = "露营"), changed = true)
+        tracker.onAction(Action("tap", 875, 65), changed = true)
+        assertEquals(ListVisitTracker.Screen.LIST, tracker.screen)
+        assertNull(tracker.guardListType("露营"))
+        assertNotNull(tracker.guardListType("好"))
+        tracker.onAction(Action("tap", 500, 700), changed = true)
+        assertEquals(ListVisitTracker.Screen.DETAIL, tracker.screen)
+        assertNull(tracker.guardListType("好"))
+    }
+
+    @Test fun staleOcrFilterTapsAreBlockedOnceFiltersAreApplied() {
+        val tracker = ListVisitTracker(
+            hasFilterTask = true,
+            filterChips = listOf(
+                ListVisitTracker.FilterChip("排序依据", "最新"),
+                ListVisitTracker.FilterChip("笔记类型", "图文"),
+            ),
+        )
+        tracker.onAction(Action("tap", 119, 138), changed = true, majorChange = true, stepText = "全部")
+        assertEquals(ListVisitTracker.Screen.FILTERING, tracker.screen)
+        tracker.onAction(Action("tap", 383, 242), changed = true, majorChange = true, stepText = "最新")
+        // A stale OCR plan line for a chip already selected is rejected while another chip is still pending.
+        assertNotNull(tracker.staleOcrTapReason("最新"))
+        assertNull(tracker.staleOcrTapReason("图文"))
+        tracker.onAction(Action("tap", 617, 403), changed = false, majorChange = false, stepText = "图文")
+        tracker.onAction(Action("tap", 746, 788), changed = true, majorChange = true, stepText = "收起")
+        assertEquals(ListVisitTracker.Screen.LIST, tracker.screen)
+        assertNotNull(tracker.staleOcrTapReason("全部"))
+        assertNotNull(tracker.staleOcrTapReason("收起"))
+        assertNotNull(tracker.staleOcrTapReason("最新"))
+        assertNull(tracker.staleOcrTapReason("发送"))
     }
 }

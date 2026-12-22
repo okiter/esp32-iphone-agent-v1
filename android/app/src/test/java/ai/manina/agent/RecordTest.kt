@@ -6,12 +6,21 @@ import ai.manina.agent.api.Ask
 import ai.manina.agent.capture.Shot
 import ai.manina.agent.ocr.OcrStep
 import ai.manina.agent.run.Brain
+import ai.manina.agent.run.Looker
 import ai.manina.agent.run.Phone
 import ai.manina.agent.run.Record
 import ai.manina.agent.run.RecordAudit
 import ai.manina.agent.run.RecordBook
 import ai.manina.agent.run.Recorded
+import ai.manina.agent.run.Recorder
 import ai.manina.agent.run.RunLoop
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -19,6 +28,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RecordTest {
+    @Test fun recorderCloseEndsReaderJobWithoutUncaughtChannelException() = runBlocking {
+        val errors = mutableListOf<Throwable>()
+        val handler = CoroutineExceptionHandler { _, e -> errors += e }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + handler)
+        val recorder = Recorder(Looker { _, _, _ -> "OK" }, null, null, "test goal", scope)
+        delay(50) // let the reader job start and suspend on queue.receiveCatching()
+        recorder.close()
+        delay(50)
+        scope.cancel()
+        assertTrue("close() leaked uncaught exceptions: $errors", errors.isEmpty())
+    }
+
     @Test fun fieldsFromPlan() {
         assertEquals(listOf("店铺名称", "实付金额", "下单时间", "收货地址"),
             Record.fields("1. RECORD: 店铺名称, 实付金额，下单时间、收货地址\n2. 打开订单"))

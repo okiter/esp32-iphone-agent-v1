@@ -17,6 +17,8 @@ interface Board {
     suspend fun tap(x: Double, y: Double, w: Int, h: Int, rotation: Int)
     suspend fun swipe(x1: Double, y1: Double, x2: Double, y2: Double, w: Int, h: Int, rotation: Int)
     suspend fun type(text: String)
+    /** Presses Backspace [count] times (trims a field whose text an IME pasted twice). */
+    suspend fun backspace(count: Int) {}
     suspend fun back()
     /** Presses Home; false when the board has no Home key (the app then starts the launcher itself). */
     suspend fun home(): Boolean
@@ -66,6 +68,11 @@ class BleBoard(private val context: Context, private val link: BoardLink, privat
         }
         delay(150)
         link.ok(HidCommands.PASTE)
+    }
+
+    override suspend fun backspace(count: Int) {
+        if (count <= 0) return
+        repeat(count) { link.ok(HidCommands.BACKSPACE) }
     }
 
     override suspend fun reset() {

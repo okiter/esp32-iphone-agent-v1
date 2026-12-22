@@ -10,8 +10,25 @@ object HidCommands {
 
     /** Per-report step for a swipe's glide (firmware default 245 per 8 ms; 400 ≈ a 300 ms swipe across half the screen). */
     const val SWIPE_STEP = 400
-    /** Gentler human-paced swipe step (~500 ms glide) to avoid flinging past whole pages of notes. */
-    const val GENTLE_SWIPE_STEP = 220
+    /**
+     * Gentler human-paced swipe step (~900 ms glide across a list swipe) so a preset run's list scroll stays a
+     * slow drag instead of a fast flick that flings past pages. Paired with [GENTLE_SWIPE_HOLD_MS].
+     */
+    const val GENTLE_SWIPE_STEP = 120
+    /** Pause with the pointer still at the end of a gentle swipe before lifting: zero lift velocity, no fling. */
+    const val GENTLE_SWIPE_HOLD_MS = 200L
+    /** Target glide time for a gentle relative-mouse swipe (firmware reports every 8 ms). */
+    const val GENTLE_SWIPE_MS = 900L
+
+    /**
+     * Mouse units per 8 ms report so a gentle swipe of (dx, dy) glides for about [GENTLE_SWIPE_MS] whatever the
+     * phone's calibration, clamped to the firmware's 1..40 range.
+     */
+    fun gentleMovePace(dx: Int, dy: Int): Int {
+        val units = kotlin.math.hypot(dx.toDouble(), dy.toDouble())
+        val reports = (GENTLE_SWIPE_MS / 8).coerceAtLeast(1)
+        return kotlin.math.ceil(units / reports).toInt().coerceIn(1, 40)
+    }
 
     /** Bytes per `type` line: short, so one line stays well inside the firmware's 4 s type budget. */
     const val TYPE_CHUNK = 16
@@ -39,6 +56,8 @@ object HidCommands {
 
     /** Paste what the app put on the clipboard (non-ASCII text: Chinese, emoji). Firmware keys: `ctrl`, single chars. */
     val PASTE = key("ctrl+v")
+    /** Deletes one character left of the cursor (used to trim a doubled paste). */
+    val BACKSPACE = key("backspace")
 
     /**
      * Back: Escape (Android's Generic.kcm turns it into BACK; measured on the Mi Note). Options tried in order until

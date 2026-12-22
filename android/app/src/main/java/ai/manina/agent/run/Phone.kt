@@ -24,6 +24,8 @@ interface Phone {
     suspend fun back()
     suspend fun home()
     suspend fun type(text: String)
+    /** Deletes [count] characters left of the cursor (trims a clipboard paste that landed twice). */
+    suspend fun erase(count: Int) {}
     /** Opens the app with this name; false when no installed app matches. */
     suspend fun open(app: String): Boolean
     fun isInstalled(app: String): Boolean
@@ -75,6 +77,8 @@ class BoardPhone(
     }
 
     override suspend fun type(text: String) = board.type(text)
+
+    override suspend fun erase(count: Int) = board.backspace(count)
 
     override fun isInstalled(app: String) = matchInstalled(app, apps) != null
 

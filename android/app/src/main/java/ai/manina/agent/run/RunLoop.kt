@@ -21,17 +21,22 @@ import ai.manina.agent.act.tapAction
 import ai.manina.agent.act.textFromStep
 import ai.manina.agent.api.ApiError
 import ai.manina.agent.api.Ask
+import ai.manina.agent.board.HidCommands
 import ai.manina.agent.capture.SecureScreen
 import ai.manina.agent.capture.Shot
 import ai.manina.agent.ocr.Ocr
 import ai.manina.agent.ocr.OcrStep
 import ai.manina.agent.ocr.TapText
+import ai.manina.agent.ocr.TextLine
+import ai.manina.agent.ocr.countApprox
+import ai.manina.agent.ocr.norm
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 import java.util.UUID
 
 /** The planner and /act, as the loop uses them (ApiClient; a fake in tests). */
@@ -113,6 +118,52 @@ class RunLoop(
         const val LEAVE_MS = 900L
         const val TYPE_HELP = "type the text"
         const val OPEN_HELP = "open the app"
+        /** Top share of the screen treated as the comment input box (below it: the IME candidate strip/keyboard). */
+        private const val PASTE_BOX_BAND = 0.62
+        /** Bottom-bar words of product-promotion notes, whose detail page replaces the comment bar with a shop card. */
+        private val PROMO_BAR_MARKERS = listOf("购买同款", "进店逛逛", "立即购买", "去购买", "同款", "商品")
+        /** Share of the screen height below which the product-promotion shop bar sits. */
+        private const val PROMO_BAR_BAND = 0.75
+        /** OCR words on Xiaohongshu's AI-summary 「问一问」 page opened from an AI 总结 card on the list. */
+        private val AI_SUMMARY_PAGE_MARKERS = listOf("问一问", "ai总结", "ai 总结", "真实经验生成", "接着问点什么")
+        /** OCR words inside the inline AI 总结 card on the search results list (not a note card). */
+        private val AI_SUMMARY_CARD_MARKERS = listOf("ai总结", "ai 总结", "真实经验生成", "接着问点什么")
+
+        /**
+         * True when OCR shows the real 「问一问」 AI-summary page rather than the search results list, which also
+         * has a 「问一问」 tab and an inline AI 总结 card mentioning 「ai总结…真实经验生成」. The list is told apart
+         * by its search/tab chrome (「全部」 with 「搜索/用户/商品/图片」).
+         */
+        internal fun looksLikeAiSummaryPage(texts: List<String>): Boolean {
+            val lower = texts.map { it.lowercase() }
+            if (lower.none { t -> AI_SUMMARY_PAGE_MARKERS.any { t.contains(it) } }) return false
+            val hasListChrome = texts.any { it.contains("全部") } &&
+                texts.any { t -> t.contains("搜索") || t.contains("用户") || t.contains("商品") || t.contains("图片") }
+            return !hasListChrome
+        }
+
+        /** True for an OCR line inside that inline AI 总结 card (recommendation percentages, summary footer). */
+        internal fun aiSummaryCardLine(text: String): Boolean {
+            val t = text.lowercase()
+            return t.contains("人推荐") || AI_SUMMARY_CARD_MARKERS.any { t.contains(it) }
+        }
+
+        /** Sort/filter chip labels shown in one horizontal row above the note cards on the XHS results list. */
+        private val LIST_CHIP_LABELS = listOf(
+            "综合", "最新", "最热", "可购买", "二手闲置", "穷人版", "一整套", "爆款", "求购", "附近", "同城",
+        )
+
+        /**
+         * True for the list's sort/filter chip row. On some phones ML Kit merges the whole row into one OCR line
+         * (「综合 最新 二手闲置 穷人版 一整套」); it is page chrome, not a note title.
+         */
+        internal fun isListChipRow(text: String): Boolean {
+            val t = text.trim()
+            if (t in LIST_CHIP_LABELS) return true
+            val tokens = t.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (tokens.size >= 3 && tokens.all { tok -> LIST_CHIP_LABELS.any { tok.contains(it) } }) return true
+            return LIST_CHIP_LABELS.count { t.contains(it) } >= 4
+        }
         /** Help reasons, in English (run.json, history); ui shows them localized (AppViewModel.helpText). */
         val WHY = mapOf(
             "home" to "go to the Home Screen", "wait" to "wait for the phone", "unsure" to "Manina isn't sure about this step",
@@ -200,7 +251,7 @@ class RunLoop(
             }
         } catch (e: CancellationException) {
             end("stopped", "stopped")
-            recorder?.close()
+            runCatching { recorder?.close() }.onFailure { android.util.Log.w("Manina", "recorder close failed", it) }
             throw e
         } catch (e: SecureScreen) {
             end("secure", "this screen is protected: Manina doesn't capture it")
@@ -209,9 +260,10 @@ class RunLoop(
         } catch (e: Exception) {
             end("error", e.message ?: e.toString())
         }
-        recorder?.close()
-        notes?.keepLessons(state.status == "done")
-        listTracker?.onRunFinished(state.status == "done")
+        // Keep cleanup steps independent: a recorder failure must never skip lesson/coordinate learning on a done run.
+        runCatching { recorder?.close() }.onFailure { android.util.Log.w("Manina", "recorder close failed", it) }
+        runCatching { notes?.keepLessons(state.status == "done") }.onFailure { android.util.Log.w("Manina", "keepLessons failed", it) }
+        runCatching { listTracker?.onRunFinished(state.status == "done") }.onFailure { android.util.Log.w("Manina", "onRunFinished failed", it) }
         return state
     }
 
@@ -339,7 +391,152 @@ class RunLoop(
         emit(state.copy(steps = state.steps + if (st.n > 0 && st.timing == null) st.copy(t = clock.t, timing = clock.timing()) else st, plan = plan))
 
     /** One /act call, timed as the step's model part. */
-    private suspend fun askModel(s: Shot) = clock.model { brain.act(goalText(), s.base64, actPlan(), historyText(history), state.id) }
+    private suspend fun askModel(s: Shot, planOverride: String? = null, historyOverride: String? = null) = clock.model {
+        brain.act(goalText(), s.base64, planOverride ?: actPlan(), historyOverride ?: historyText(history), state.id)
+    }
+
+    /** OCR-derived page chrome on the list: AI 总结/chip header bottom, and top of a 大家都在搜 suggestion block. */
+    private data class ListChrome(val headerBottom: Double?, val suggestionsTop: Double?)
+
+    private fun listChromeOf(lines: List<TextLine>): ListChrome {
+        val headerBottom = lines.filter { aiSummaryCardLine(it.text) || isListChipRow(it.text) }.maxOfOrNull { it.cy }
+        val suggestionsTop = lines.filter {
+            it.text.contains("大家都在搜") || it.text.contains("猜你想搜")
+        }.minOfOrNull { it.cy }
+        return ListChrome(headerBottom, suggestionsTop)
+    }
+
+    /** True when a pixel point is list chrome OCR reads (AI 总结/chip header or left-column 大家都在搜 block). */
+    private fun inListChrome(chrome: ListChrome, s: Shot, xPx: Double, yPx: Double): Boolean {
+        chrome.headerBottom?.let { if (yPx <= it) return true }
+        chrome.suggestionsTop?.let { top ->
+            if (xPx < s.width * 0.5 && yPx >= top && yPx <= top + 0.36 * s.height) return true
+        }
+        return false
+    }
+
+    /**
+     * A card-title text OCR reads inside the card grid and away from already visited cards: a fallback tap point
+     * when the local model keeps pointing at a visited card. Short UI labels (chips, tabs, buttons) are ignored.
+     */
+    private suspend fun cardFromOcr(s: Shot, tracker: ListVisitTracker): Pair<Double, Double>? {
+        val runner = ocrRunner ?: return null
+        val lines = try {
+            runner.lines(s)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        val chrome = listChromeOf(lines)
+        for (line in lines) {
+            if (norm(line.text).length < 6) continue
+            // Note titles live in a single column of the two-column grid; a near-full-width line is page chrome.
+            if (line.right - line.left > s.width * 0.6) continue
+            val nx = (line.cx / s.width * 1000).roundToInt()
+            val rawNy = (line.cy / s.height * 1000).roundToInt()
+            // With the inline AI card pushing the first row down, its title text can sit just below CARD_MAX_Y;
+            // tap the same column slightly higher (still inside the card) so the tracker and phone agree on a card tap.
+            val ny = if (rawNy > ListVisitTracker.CARD_MAX_Y && rawNy <= 980) ListVisitTracker.CARD_MAX_Y - 15 else rawNy
+            if (nx !in ListVisitTracker.CARD_MIN_X..ListVisitTracker.CARD_MAX_X) continue
+            if (ny !in ListVisitTracker.CARD_MIN_Y..ListVisitTracker.CARD_MAX_Y) continue
+            val tapY = ny / 1000.0 * s.height
+            // Text inside the AI 总结 card, chip row or 大家都在搜 suggestion block is not a note title.
+            if (inListChrome(chrome, s, line.cx, line.cy) || inListChrome(chrome, s, line.cx, tapY)) continue
+            if (tracker.guard(Action("tap", nx, ny), line.text) != null) continue
+            return line.cx to tapY
+        }
+        return null
+    }
+
+    private suspend fun listOcrChrome(s: Shot): ListChrome? {
+        val runner = ocrRunner ?: return null
+        val lines = try {
+            runner.lines(s)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        return listChromeOf(lines)
+    }
+
+    private data class ListChoice(val res: ActResult, val decision: Decision, val text: String)
+
+    /**
+     * After a scripted note finishes, the local model can keep echoing finished plan lines (TYPE, 发送, 相册…)
+     * on the search results list. Ask it with fresh history and a one-line plan for the next unvisited card;
+     * if it still points at a visited card, fall back to the same row's other column (XHS search is a
+     * two-column grid) or a card-title text OCR reads away from visited cards. Returns null when nothing safe
+     * was found.
+     */
+    private suspend fun recoverListChoice(s: Shot, tracker: ListVisitTracker?): ListChoice? {
+        var rejectedTap: Decision? = null
+        val chrome = listOcrChrome(s)
+        val prompts = listOf(
+            "1. 点击搜索结果中的第一篇笔记封面",
+            "1. 点击搜索结果中的第二篇笔记封面",
+            "1. 点击搜索结果中另一篇未评论过的笔记封面",
+        )
+        for (planOverride in prompts) {
+            val rr = askModel(s, planOverride = planOverride, historyOverride = "")
+            val dd = decide(rr, AUTO_MIN_OP_PROB)
+            if (dd.kind == "done") {
+                if (tracker?.isTargetReached == true) return ListChoice(rr, dd, rr.text)
+                history += "Not done yet: ${tracker?.completedCount ?: 0}/${tracker?.targetCount ?: 0} comments " +
+                    "completed. Do not DONE; tap the next unvisited note card."
+                continue
+            }
+            val candidate = when (dd.kind) {
+                "tap" -> tapAction(dd.x, dd.y, s.width.toDouble(), s.height.toDouble())
+                "swipe" -> Action("swipe", direction = dd.direction)
+                else -> null
+            }
+            val onListChrome = dd.kind == "tap" && chrome?.let { inListChrome(it, s, dd.x, dd.y) } == true
+            val why = when {
+                candidate == null -> "not a tap/swipe"
+                onListChrome -> "list header, AI summary card or search suggestions"
+                else -> tracker?.guard(candidate, rr.text)
+            }
+            if (candidate != null && why == null) return ListChoice(rr, dd, rr.text)
+            if (onListChrome) {
+                history += "Not accepted: that is page chrome (AI summary card / filter chips / search suggestions); " +
+                    "tap a regular note card below it on the results list."
+                continue
+            }
+            if (dd.kind == "tap" && rejectedTap == null) rejectedTap = dd
+            history += "Not accepted: tap an unvisited note card (not a visited one) on the results list."
+        }
+        if (tracker == null) return null
+        val mirrored = rejectedTap?.let { dd ->
+            val ax = (dd.x / s.width * 1000).roundToInt()
+            val ay = (dd.y / s.height * 1000).roundToInt()
+            val mx = 1000 - ax
+            val mxPx = mx / 1000.0 * s.width
+            val myPx = ay / 1000.0 * s.height
+            if (mx in ListVisitTracker.CARD_MIN_X..ListVisitTracker.CARD_MAX_X &&
+                ay in ListVisitTracker.CARD_MIN_Y..ListVisitTracker.CARD_MAX_Y &&
+                (chrome == null || !inListChrome(chrome, s, mxPx, myPx)) &&
+                tracker.guard(Action("tap", mx, ay), "下一张未访问笔记卡片") == null
+            ) mxPx to myPx else null
+        } ?: cardFromOcr(s, tracker)
+        if (mirrored != null) {
+            val (x, y) = mirrored
+            if (tracker.guard(tapAction(x, y, s.width.toDouble(), s.height.toDouble()), "下一张未访问笔记卡片") == null) {
+                history += "Tapping another unvisited note card away from the visited ones."
+                val rr = ActResult("TAP", 1.0, "script", "TAP 下一张未访问笔记卡片", null, x to y, 1.0, null)
+                return ListChoice(rr, Decision("tap", x, y), rr.text)
+            }
+        }
+        // XHS can refresh/reorder the results list after returning from a note, so fresh cards may overlap visited
+        // spots. When no unvisited card can be located, gently scroll the list for new notes instead of waiting.
+        if (tracker.guard(Action("swipe", direction = "up"), "轻滑列表") == null) {
+            history += "No safe unvisited card found on this screen; scrolling the list gently for fresh notes."
+            val rr = ActResult("SWIPE_UP", 1.0, "script", "SWIPE_UP 轻滑列表加载下方未评论笔记", null, null, 1.0, null)
+            return ListChoice(rr, Decision("swipe", direction = "up"), rr.text)
+        }
+        return null
+    }
 
     private suspend fun step(n: Int): Boolean {
         clock = StepClock()
@@ -353,8 +550,17 @@ class RunLoop(
         val lines = clock.check { screenText(s) }
         moveChanged = true
         if (last != null && a != null) {
-            val changed = Shot.changed(last!!.gray, s.gray)
-            val major = changed && Shot.majorChange(last!!.gray, s.gray)
+            var changed = Shot.changed(last!!.gray, s.gray)
+            var major = changed && Shot.majorChange(last!!.gray, s.gray)
+            // The board's Back is Esc, which ColorOS doesn't map to Android Back: the note stays open while a toast,
+            // notification or live-photo refresh can still make the frame look "changed". When OCR still shows a note
+            // detail, report no change so the model taps the visible '<' arrow instead of assuming it is on the list.
+            if (a.action == "back" && listTracker?.screen == ListVisitTracker.Screen.DETAIL &&
+                listTracker.looksLikeNoteDetail(lines)
+            ) {
+                changed = false
+                major = false
+            }
             same = if (changed) 0 else same + 1
             history += historyLine(a, changed)
             if (a.action == "swipe") Feed.reached(lines, seenLines)?.let { history[history.lastIndex] += "; " + Feed.result(it) }
@@ -369,6 +575,19 @@ class RunLoop(
             prevStep = lastStep; prevChanged = changed
             moves += a; moveChanged = changed
             listTracker?.onAction(a, changed, major, stepText = stepHint, fromScript = fromScript, scriptSlot = scriptSlot)
+            val trackerAfter = listTracker
+            if (a.action == "tap" && changed && trackerAfter != null && trackerAfter.screen == ListVisitTracker.Screen.LIST &&
+                trackerAfter.isInAppFlow() && trackerAfter.looksLikeNoteDetail(lines)
+            ) {
+                trackerAfter.enterDetailFromTap(a.x, a.y)
+            }
+            // A fallback "next unvisited card" tap that changed nothing (e.g., OCR read page chrome as a title)
+            // must not be chosen again: lock that list spot so the next recovery picks a different card.
+            if (a.action == "tap" && !changed && stepHint == "TAP 下一张未访问笔记卡片" &&
+                trackerAfter?.screen == ListVisitTracker.Screen.LIST && a.x != null && a.y != null
+            ) {
+                trackerAfter.noteUnresponsiveSpot(a.x, a.y)
+            }
             RateLimit.shown(lines, seenLines)?.let { seenLines = lines; return appLimit(it) }
             if (noProgress.note(a, changed)) { seenLines = lines; return handBack(NoProgress.REASON) }
         }
@@ -382,6 +601,8 @@ class RunLoop(
         scriptedTypeText = null
         pendingScriptSlot = null
         listTracker?.takeScripted()?.let { sc -> return actOn(n, s, scriptedResult(sc, s)) }
+        dynamicFilterStep(s)?.let { return actOn(n, s, it) }
+        aiSummaryStep(s)?.let { return actOn(n, s, it) }
         val res = askModel(s)
         if (lookAhead) LookAhead.fresh(phone, s)?.let { now -> // the screen moved while the model looked: asked again on it
             cur = now; trace(n, now)
@@ -435,6 +656,9 @@ class RunLoop(
                 nextWhy.startsWith(ListVisitTracker.REVISIT_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.TARGET_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.SAME_NOTE_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.STILL_IN_DETAIL_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.NEED_OPEN_COMMENT_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.LIST_STALE_COMMENT_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.DUP_TYPE_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.ALBUM_REQUIRED_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.ALBUM_DONE_REQUIRED_PREFIX) ||
@@ -489,7 +713,7 @@ class RunLoop(
                 }
             } else if (stillBlocked.startsWith(ListVisitTracker.FILTER_CHIPS_PREFIX)) {
                 val chip = listTracker?.pendingFilterChips?.firstOrNull()
-                val chipPos = chip?.let { resolveDynamicTap(s, it.slot, listOf(it.label)) }
+                val chipPos = chip?.let { resolveFilterChipTap(s, it) }
                 if (chip != null && chipPos != null) {
                     history += "Auto-selecting pending filter option ${chip.dim}=${chip.label} dynamically."
                     res = res.copy(op = "TAP", stepText = "TAP 筛选项 ${chip.label}", point = chipPos, presentProb = 1.0)
@@ -515,6 +739,57 @@ class RunLoop(
                 handledByUnresolvedWait = true
                 history += stillBlocked
                 d = Decision("handback", reason = "wait")
+            } else if (stillBlocked.startsWith(ListVisitTracker.NEED_OPEN_COMMENT_PREFIX)) {
+                val barPos = resolveCommentBarTap(s)
+                if (barPos != null) {
+                    history += "Auto-tapping the bottom comment bar dynamically to open the comment sheet before typing."
+                    res = res.copy(
+                        op = "TAP",
+                        stepText = "TAP 底部 说点什么 打开评论框",
+                        point = barPos,
+                        presentProb = 1.0,
+                    )
+                    d = Decision("tap", x = barPos.first, y = barPos.second)
+                } else if (promoNoteBar(s) != null) {
+                    // Product-promotion note: the shop bar replaces the comment bar, so skip this note via '<'.
+                    listTracker?.noteDetailBackGuardTriggered()
+                    val backPos = resolveDynamicTap(s, LearnedCoordStore.Slots.DETAIL_BACK, listOf("<", "‹", "返回"))
+                    if (backPos != null) {
+                        history += "This note shows a product-promotion bar instead of the comment bar; tapping '<' to skip it."
+                        res = res.copy(
+                            op = "TAP",
+                            stepText = ListVisitTracker.SKIP_NOTE_HINT,
+                            point = backPos,
+                            presentProb = 1.0,
+                        )
+                        d = Decision("tap", x = backPos.first, y = backPos.second)
+                    } else {
+                        handledByUnresolvedWait = true
+                        history += stillBlocked
+                        d = Decision("handback", reason = "wait")
+                    }
+                } else {
+                    handledByUnresolvedWait = true
+                    history += stillBlocked
+                    d = Decision("handback", reason = "wait")
+                }
+            } else if (stillBlocked.startsWith(ListVisitTracker.LIST_STALE_COMMENT_PREFIX)) {
+                // The model keeps echoing a comment-flow plan line (发送/相册/完成…) on the results list after the
+                // scripted note finished. Recover with the same fresh-history one-line card choice as list TYPE.
+                val tracker = listTracker
+                val historyBefore = history.toList()
+                history += stillBlocked
+                val choice = recoverListChoice(s, tracker)
+                if (choice != null) {
+                    history += "Recovered on the search results list: picking the next unvisited note card."
+                    res = choice.res
+                    d = choice.decision
+                } else {
+                    handledByUnresolvedWait = true
+                    d = Decision("handback", reason = "wait")
+                }
+                history.clear()
+                history.addAll(historyBefore)
             } else if (stillBlocked.startsWith(ListVisitTracker.ALBUM_REQUIRED_PREFIX)) {
                 val target = listTracker?.nextAlbumTarget()
                 val albumPos = target?.let { (slot, labels) -> resolveDynamicTap(s, slot, labels) }
@@ -565,10 +840,12 @@ class RunLoop(
                         d = Decision("handback", reason = "wait")
                     }
                 }
-            } else if (stillBlocked.startsWith(ListVisitTracker.SAME_NOTE_PREFIX)) {
+            } else if (stillBlocked.startsWith(ListVisitTracker.SAME_NOTE_PREFIX) ||
+                stillBlocked.startsWith(ListVisitTracker.STILL_IN_DETAIL_PREFIX)
+            ) {
                 val backPos = resolveDynamicTap(s, LearnedCoordStore.Slots.DETAIL_BACK)
                 if (backPos != null) {
-                    history += "Auto-returning via learned '<' because this note was already commented on."
+                    history += "Auto-returning via learned '<' because this note's comment is already done."
                     res = res.copy(op = "TAP", stepText = "TAP 左上角 < 返回列表", point = backPos, presentProb = 1.0)
                     d = Decision("tap", x = backPos.first, y = backPos.second)
                 } else {
@@ -594,6 +871,33 @@ class RunLoop(
             }
         } else {
             unresolvedBlockWaits = 0
+        }
+        // After a scripted note returns to the list (or opens a fresh note detail), the local model can stick on a
+        // finished comment-flow plan line and answer low-confidence WAIT (「未在当前屏幕找到目标…」). Recover
+        // deterministically instead of waiting until hand-back: pick the next unvisited card on the list, or open
+        // the comment box by OCR on a fresh detail page.
+        if (!isScript && d.kind == "handback" && listTracker?.let { it.isInAppFlow() } == true &&
+            !isRiskOrAuthHandback("${res.step} ${res.text} ${res.answer}")
+        ) {
+            val tracker = listTracker!!
+            val historyBefore = history.toList()
+            if (tracker.screen == ListVisitTracker.Screen.LIST && tracker.completedCount > 0) {
+                val choice = recoverListChoice(s, tracker)
+                if (choice != null) {
+                    history += "Recovered on the search results list: picking the next unvisited note card instead of a stale comment step."
+                    res = choice.res
+                    d = choice.decision
+                    history.clear()
+                    history.addAll(historyBefore)
+                }
+            } else if (tracker.isFreshNoteDetail) {
+                val barPos = resolveCommentBarTap(s)
+                if (barPos != null) {
+                    history += "Recovered on a fresh note detail: tapping the bottom comment bar to open the comment box."
+                    res = ActResult("TAP", 1.0, "script", "TAP 底部 说点什么 打开评论框", null, barPos, 1.0, null)
+                    d = Decision("tap", x = barPos.first, y = barPos.second)
+                }
+            }
         }
         // Done with plan lines left (the model skipped one): asked once more per line, naming the line.
         if (!isScript && listTracker?.isTargetReached != true && d.kind == "done" && part == null && doneCheckedAt != lastStep) ai.manina.agent.act.lineLeftAfter(plan, lastStep)?.let { next ->
@@ -657,7 +961,111 @@ class RunLoop(
     /** Text a scripted comment step types (fixed comment pool), consumed by [act]. */
     private var scriptedTypeText: String? = null
 
-    /** Resolves a fallback tap coordinate from device-learned trusted shortcuts or live on-device OCR; never hardcoded. */
+    /** Set by an OCR wait that met an unavailable/uncommentable note; [act] then asks the model to leave it. */
+    private var deadNoteSkip: String? = null
+
+    /**
+     * Bottom comment input bar on a note detail page, found with on-device OCR when the model echoes TYPE before
+     * opening the comment sheet (Redmi M2102J2SC, 2026-12-22). Never hardcoded: no OCR read means no tap.
+     */
+    private suspend fun resolveCommentBarTap(s: Shot): Pair<Double, Double>? {
+        val runner = ocrRunner ?: return null
+        val lines = try {
+            runner.lines(s)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        for (label in listOf("说点什么", "留下你的想法")) {
+            when (val found = TapText.find(label, lines, s.width, s.height)) {
+                is TapText.Found.At -> return found.x to found.y
+                is TapText.Found.Several -> found.spots.maxByOrNull { it.y }?.let { return it.x to it.y }
+                TapText.Found.None -> Unit
+            }
+        }
+        return null
+    }
+
+    /**
+     * The bottom-bar text of a product-promotion note (「购买同款」 etc.), which replaces the comment bar on its
+     * detail page (Redmi M2102J2SC, 2026-12-22), or null when the bottom bar is a normal comment box.
+     */
+    private suspend fun promoNoteBar(s: Shot): String? {
+        val runner = ocrRunner ?: return null
+        val lines = try {
+            runner.lines(s)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        return lines.firstOrNull { line ->
+            line.cy >= PROMO_BAR_BAND * s.height && PROMO_BAR_MARKERS.any { line.text.contains(it) }
+        }?.text
+    }
+
+    /**
+     * Xiaohongshu's AI-summary page (「问一问」/「ai总结」) has no comment box; when a stale list tap opened it,
+     * the tracker is in DETAIL by mistake. Return to the list with the learned/OCR '<' back arrow.
+     */
+    private suspend fun aiSummaryStep(s: Shot): ActResult? {
+        val tracker = listTracker ?: return null
+        if (tracker.screen != ListVisitTracker.Screen.DETAIL || tracker.isCommentSheetOpen) return null
+        val runner = ocrRunner ?: return null
+        val lines = try {
+            runner.lines(s)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        if (!looksLikeAiSummaryPage(lines.map { it.text })) return null
+        val backPos = resolveDynamicTap(s, LearnedCoordStore.Slots.DETAIL_BACK, listOf("<", "‹", "返回")) ?: return null
+        tracker.noteDetailBackGuardTriggered()
+        return ActResult("TAP", 1.0, "script", "TAP 问一问返回列表", null, backPos, 1.0, null)
+    }
+
+    /**
+     * Tap point for a pending search filter chip: trusted learned spot, else on-device OCR. When OCR reads the
+     * label in several places in one row (Redmi M2102J2SC read 「已看过」 as 「未看过」), the known option order of
+     * that row picks the right one instead of giving up and asking the model. Never hardcoded.
+     */
+    private suspend fun resolveFilterChipTap(s: Shot, chip: ListVisitTracker.FilterChip): Pair<Double, Double>? {
+        listTracker?.trustedSpot(chip.slot)?.let { spot ->
+            pendingScriptSlot = chip.slot
+            return (spot.x * s.width / 1000.0) to (spot.y * s.height / 1000.0)
+        }
+        val runner = ocrRunner ?: return null
+        val lines = try {
+            runner.lines(s)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        return when (val found = TapText.find(chip.label, lines, s.width, s.height)) {
+            is TapText.Found.At -> found.x to found.y
+            is TapText.Found.Several -> {
+                val picked = ListVisitTracker.pickFilterChipSpot(chip.dim, chip.label, found.spots, lines)
+                if (picked != null) {
+                    android.util.Log.i(
+                        "Manina",
+                        "filter chip \"${chip.label}\" read in ${found.spots.size} places; picked " +
+                            "(${picked.x.toInt()},${picked.y.toInt()}) by ${chip.dim} option order",
+                    )
+                } else {
+                    android.util.Log.w("Manina", "ocr place \"${chip.label}\" missed: ${TapText.miss(chip.label, found)} (${lines.size} lines)")
+                }
+                picked?.let { it.x to it.y }
+            }
+            TapText.Found.None -> {
+                android.util.Log.w("Manina", "ocr place \"${chip.label}\" missed: ${TapText.miss(chip.label, found)} (${lines.size} lines)")
+                null
+            }
+        }
+    }
+
     private suspend fun resolveDynamicTap(
         s: Shot,
         slot: String,
@@ -686,6 +1094,23 @@ class RunLoop(
         return null
     }
 
+    /**
+     * While the search filter panel is open, the next tap is deterministic (the next pending chip, else '^ 收起'):
+     * use a trusted learned coordinate or locate the label with on-device OCR without asking the model. The model can
+     * echo a stale plan line (`wait "全部" 10`) mid-panel; OCR still finds the option even when its slot isn't trusted
+     * yet (e.g. a chip whose tint doesn't trip Shot.changed on OPPO).
+     */
+    private suspend fun dynamicFilterStep(s: Shot): ActResult? {
+        val tracker = listTracker ?: return null
+        if (tracker.screen != ListVisitTracker.Screen.FILTERING || !tracker.isFilterPanelConfirmed) return null
+        val chip = tracker.pendingFilterChips.firstOrNull()
+        val pos = if (chip != null) resolveFilterChipTap(s, chip)
+        else resolveDynamicTap(s, LearnedCoordStore.Slots.FILTER_COLLAPSE, listOf("收起"))
+        pos ?: return null
+        val text = if (chip != null) "TAP 筛选项 ${chip.label}" else "TAP ^ 收起 筛选面板"
+        return ActResult("TAP", 1.0, "script", text, null, pos, 1.0, null)
+    }
+
     /** A tracker-driven step as the loop's own answer: no model call, same guards and recording as any other. */
     private fun scriptedResult(sc: ListVisitTracker.Scripted, s: Shot): ActResult = when (sc) {
         is ListVisitTracker.Scripted.Tap -> {
@@ -707,7 +1132,7 @@ class RunLoop(
     }
     private fun isReadOrUnsureFailure(res: ActResult, d: Decision): Boolean =
         d.kind == "handback" && (
-            d.reason == "unsure" ||
+            d.reason == "unsure" || d.reason == "offscreen" || d.reason == "lost" ||
                 res.text.trim().let { it.isEmpty() || it == "the model's answer could not be read" }
             )
 
@@ -800,27 +1225,112 @@ class RunLoop(
     /** Runs what /act chose. Returns false when the run ends here. */
     private suspend fun act(decision: Decision, res: ActResult, s: Shot, value: (String) -> Unit): Boolean {
         var d = decision
-        val text = res.text
+        var r = res
+        var text = r.text
         if (d.kind != "handback" || d.reason != "wait") {
             consecutiveUnsureRetries = 0
         }
-        if (d.kind == "done") {
-            if (part != null) { partDone = true; history += "part done: ${res.answer.trim().ifEmpty { text }}"; return false }
-            recorder?.audit(goalText(), s)?.let { reason ->
-                // iOS recordAudit: the run goes on to fix what the check found
-                history += reason
-                value(reason); action = null; ocrKind = AUDIT
-                return true
-            }
-            takeRecords()
-            val records = recorder?.book?.all().orEmpty()
-            if (records.isNotEmpty() && listSaved == null) listSaved = saveResult(goal, "# $goal\n\n" + records.joinToString("\n") { "- $it" } + "\n")
-            val listed = (ocrRunner?.notebook.orEmpty() + records).joinToString("\n")
-            state = state.copy(answer = listOf(res.answer.trim(), listed).filter { it.isNotEmpty() }.joinToString("\n\n"))
-            end("done", listed.ifEmpty { "done" }); return false
-        }
+        if (d.kind == "done") return finishDone(r, s, value)
         val ocrStep = if (ocrRunner != null) OcrStep.parse(text, recorder?.fields.orEmpty()) else null
-        if (ocrStep != null) runOcrStep(ocrStep, s, value)?.let { return it }
+        if (ocrStep != null) {
+            val tracker = listTracker
+            val staleCommentStep = tracker != null && tracker.screen == ListVisitTracker.Screen.LIST && tracker.isInAppFlow() && (
+                (ocrStep is OcrStep.Wait && tracker.isCommentPromptWait(ocrStep.text)) ||
+                    (ocrStep is OcrStep.Tap && tracker.isCommentPromptWait(ocrStep.words))
+                )
+            val staleFilterTap = (ocrStep as? OcrStep.Tap)?.let { tracker?.staleOcrTapReason(it.words) }
+            if (staleCommentStep) {
+                // Back on the results list (e.g. the previous note was unavailable and got skipped): waiting for or
+                // tapping 「说点什么」 here would only burn the timeout on the wrong screen. Let the model pick a card.
+                history += "On the search results list now: a comment prompt (说点什么) only appears inside a note. " +
+                    "Open the next unvisited note card instead."
+                r = askModel(s)
+                d = decide(r, AUTO_MIN_OP_PROB)
+                text = r.text
+                if (d.kind == "done") return finishDone(r, s, value)
+            } else if (staleFilterTap != null) {
+                // A stale plan line (`tap "全部"` etc.) echoed after the filter panel was already applied/closed, or
+                // a chip already selected while others remain: executing it by OCR would reopen the panel / re-tap
+                // the selected chip. When a chip is still pending, tap it directly (dynamic OCR or learned spot).
+                history += staleFilterTap
+                val chip = tracker?.pendingFilterChips?.firstOrNull()
+                val chipPos = chip?.let { resolveFilterChipTap(s, it) }
+                val scriptSlot = pendingScriptSlot
+                pendingScriptSlot = null
+                if (chip != null && chipPos != null) {
+                    history += "Auto-selecting pending filter option ${chip.dim}=${chip.label} dynamically."
+                    value("自动点选 ${chip.label}")
+                    phone.tap(s, chipPos.first, chipPos.second, chip.label)
+                    record(
+                        tapAction(chipPos.first, chipPos.second, s.width.toDouble(), s.height.toDouble()),
+                        "点击筛选项 ${chip.label}",
+                        fromScript = scriptSlot != null,
+                        scriptSlot = scriptSlot,
+                    )
+                    return true
+                }
+                if (tracker?.screen == ListVisitTracker.Screen.FILTERING && tracker.pendingFilterChips.isEmpty()) {
+                    val closePos = resolveDynamicTap(s, LearnedCoordStore.Slots.FILTER_COLLAPSE, listOf("收起"))
+                    val closeSlot = pendingScriptSlot
+                    pendingScriptSlot = null
+                    if (closePos != null) {
+                        history += "All filter options selected; auto-tapping '^ 收起' dynamically."
+                        value("自动点击 收起")
+                        phone.tap(s, closePos.first, closePos.second, "收起")
+                        record(
+                            tapAction(closePos.first, closePos.second, s.width.toDouble(), s.height.toDouble()),
+                            "收起",
+                            fromScript = closeSlot != null,
+                            scriptSlot = closeSlot,
+                        )
+                        return true
+                    }
+                }
+                r = askModel(s)
+                d = decide(r, AUTO_MIN_OP_PROB)
+                text = r.text
+                if (d.kind == "done") return finishDone(r, s, value)
+            } else {
+                runOcrStep(ocrStep, s, value)?.let { return it }
+                val dead = deadNoteSkip
+                if (dead != null) {
+                    deadNoteSkip = null
+                    history += "This note cannot be commented ($dead). Do not wait for 说点什么 and do NOT reply BACK " +
+                        "(the Back key does not work on this phone): locate and tap the top-left '<' back arrow with TAP to return to the results list and skip this note."
+                    listTracker?.noteDetailBackGuardTriggered()
+                    r = askModel(s)
+                    d = decide(r, AUTO_MIN_OP_PROB)
+                    text = r.text
+                    if (d.kind == "back") {
+                        history += "BACK does not work here. Reply TAP with the point of the top-left '<' back arrow."
+                        r = askModel(s)
+                        d = decide(r, AUTO_MIN_OP_PROB)
+                        text = r.text
+                    }
+                    if (d.kind == "done") return finishDone(r, s, value)
+                    if (d.kind == "handback") {
+                        // The model offered no usable exit action: fall back to a learned/OCR '<' or hardware Back.
+                        val backPos = resolveDynamicTap(s, LearnedCoordStore.Slots.DETAIL_BACK, listOf("<", "‹", "返回"))
+                        pendingScriptSlot = null
+                        if (backPos != null) {
+                            record(tapAction(backPos.first, backPos.second, s.width.toDouble(), s.height.toDouble()), ListVisitTracker.SKIP_NOTE_HINT)
+                            phone.tap(s, backPos.first, backPos.second, ListVisitTracker.SKIP_NOTE_HINT)
+                        } else {
+                            record(Action("back"), ListVisitTracker.SKIP_NOTE_HINT)
+                            runCatching { phone.back() }
+                        }
+                        return true
+                    }
+                } else if (ocrStep is OcrStep.Tap && d.kind == "handback" && d.reason == "wait") {
+                    // Plan line `tap "WORDS"` missed in on-device OCR (e.g. covered by the system mouse pointer) and the
+                    // actor answered WAIT deferring to that OCR step. Ask it once more for its own TAP point now that
+                    // history says the words were not read; otherwise the step would wait forever.
+                    r = askModel(s)
+                    d = decide(r, AUTO_MIN_OP_PROB)
+                    text = r.text
+                }
+            }
+        }
         // The planner's alarm/timer line: the clock's own editor opens with the time set (ClockLine.start clears the
         // clock's task, so the editor the plan's "+" line opened is gone) and the plan's next line saves it. Once per
         // line: with an editor left under it the model picked this line again (Redmi Note 11, Android 12: 45 saves).
@@ -836,12 +1346,61 @@ class RunLoop(
                 }
             }
         }
+        // Preset flow on the search results list: a comment cannot be typed here (the note must be opened first).
+        // After fast scripted back/album steps the model sometimes echoes the plan's TYPE line on the list; routing
+        // it back to "open a card" avoids typing into the feed and the tracker entering DETAIL wrongly.
+        val blockedListType = if (d.kind == "type") listTracker?.let {
+            if (it.screen == ListVisitTracker.Screen.LIST) it.guardListType(text.ifBlank { "comment" }) else null
+        } else null
+        if (blockedListType != null) {
+            val tracker = listTracker
+            val historyBefore = history.toList()
+            var prematureDone = false
+            var tries = 0
+            while (d.kind == "type" && tries < 2) {
+                tries++
+                history += blockedListType
+                r = askModel(s)
+                d = decide(r, AUTO_MIN_OP_PROB)
+                text = r.text
+                if (d.kind == "done") {
+                    if (tracker?.isTargetReached == true) return finishDone(r, s, value)
+                    history += "Not done yet: only ${tracker?.completedCount ?: 0}/${tracker?.targetCount ?: 0} comments " +
+                        "completed. Open the next unvisited note card."
+                    prematureDone = true
+                    break
+                }
+            }
+            // The learned shortcut may just have finished the whole note (type/album/send/back); the local model
+            // then keeps echoing the plan's comment line on the list (or gives up with DONE). Ask with a one-line
+            // plan: pick the next unvisited card.
+            if ((d.kind == "type" && (tracker?.completedCount ?: 0) > 0) || prematureDone) {
+                history += "The app's learned shortcut already did the old comment lines (输入/相册/发送/返回) for " +
+                    "the previous note. You are on the search results list now; progress is " +
+                    "${tracker?.completedCount ?: 0}/${tracker?.targetCount ?: 0}. Tap the next unvisited note " +
+                    "card (reply TAP with its point)."
+                // Fresh history + a one-line plan: pick the next unvisited card (mirror/OCR fallback inside).
+                recoverListChoice(s, tracker)?.let { choice ->
+                    r = choice.res; d = choice.decision; text = choice.text
+                    if (d.kind == "done") return finishDone(r, s, value)
+                }
+            }
+            if (d.kind == "type" || d.kind == "done") {
+                history += "Still tried to TYPE/DONE on the search results list; waiting briefly for a fresh frame."
+                record(Action("wait"), semanticHint(r), false, null)
+                return true
+            }
+            // The retry chatter above is for this step only; keep it out of the next model call's 5-line history
+            // so the next step (e.g. tapping 说点什么 on the note just opened) is not confused by it.
+            history.clear()
+            history.addAll(historyBefore)
+        }
         val known = { name: String -> phone.isInstalled(name) }
         // A step "打开X" naming an app we know always goes through Open, whatever op the model picked. Not twice in a row.
         val stepApp = appFromStep(text, known)
         if (stepApp.isNotEmpty() && d.kind != "type" && listTracker?.isInAppFlow() != true && !(prev == "open" && lastOpen == stepApp)) d = Decision("open")
-        val hint = semanticHint(res)
-        val fromScript = res.step == "script" || pendingScriptSlot != null
+        val hint = semanticHint(r)
+        val fromScript = r.step == "script" || pendingScriptSlot != null
         val scriptSlot = pendingScriptSlot
         pendingScriptSlot = null
         if (d.kind == "handback" && d.reason == "unsure") {
@@ -867,7 +1426,10 @@ class RunLoop(
             if (v.isEmpty()) return handBack((if (d.kind == "type") TYPE_HELP else OPEN_HELP) + " ($text)")
             value(v)
             val ok = if (d.kind == "type") {
-                record(Action("type", text = v), hint, fromScript, scriptSlot); runCatching { phone.type(v) }.isSuccess
+                record(Action("type", text = v), hint, fromScript, scriptSlot)
+                val typed = runCatching { phone.type(v) }.isSuccess
+                if (typed) repairDuplicatedPaste(v)
+                typed
             } else {
                 record(Action("open", app = v), hint, fromScript, scriptSlot); lastOpen = v
                 val opened = runCatching { phone.open(v) }.getOrDefault(false)
@@ -895,6 +1457,55 @@ class RunLoop(
         return true
     }
 
+    /** Finishes a run the model (or an OCR/guard fallback) answered DONE for; false ends the loop here. */
+    private suspend fun finishDone(r: ActResult, s: Shot, value: (String) -> Unit): Boolean {
+        val text = r.text
+        if (part != null) { partDone = true; history += "part done: ${r.answer.trim().ifEmpty { text }}"; return false }
+        recorder?.audit(goalText(), s)?.let { reason ->
+            // iOS recordAudit: the run goes on to fix what the check found
+            history += reason
+            value(reason); action = null; ocrKind = AUDIT
+            return true
+        }
+        takeRecords()
+        val records = recorder?.book?.all().orEmpty()
+        if (records.isNotEmpty() && listSaved == null) listSaved = saveResult(goal, "# $goal\n\n" + records.joinToString("\n") { "- $it" } + "\n")
+        val listed = (ocrRunner?.notebook.orEmpty() + records).joinToString("\n")
+        state = state.copy(answer = listOf(r.answer.trim(), listed).filter { it.isNotEmpty() }.joinToString("\n\n"))
+        end("done", listed.ifEmpty { "done" })
+        return false
+    }
+
+    /**
+     * Some IMEs (ColorOS + Sogou on OPPO PAAM00: keyboard visible, a single `key ctrl+v`) occasionally paste the same
+     * clipboard text twice. Verify the comment box on a fresh frame; when the comment shows twice, trim the trailing
+     * copy with backspaces so exactly one comment is sent. No-op while the comment sheet isn't open (search text is
+     * fine and search suggestions repeat the keyword) or when OCR reads a single copy.
+     */
+    private suspend fun repairDuplicatedPaste(text: String) {
+        val runner = ocrRunner ?: return
+        val tracker = listTracker ?: return
+        if (HidCommands.isTypable(text) || tracker.screen != ListVisitTracker.Screen.DETAIL || !tracker.isCommentSheetOpen) return
+        if (norm(text).length < 4) return
+        delay(350)
+        val s1 = runCatching { phone.shot() }.getOrNull() ?: return
+        val lines1 = runCatching { runner.lines(s1) }.getOrNull() ?: return
+        // Only the comment input box (upper part of the sheet): Sogou mirrors the clipboard text in its candidate
+        // strip above the keyboard, which would otherwise read as a second copy and make us delete the only one.
+        val box1 = lines1.filter { it.cy < s1.height * PASTE_BOX_BAND }
+        if (countApprox(box1.joinToString(" ") { it.text }, text) < 2) return
+        val n = text.codePointCount(0, text.length)
+        history += "Paste appeared twice on screen; removing the duplicate copy ($n backspaces)."
+        runCatching { phone.erase(n) }
+        delay(350)
+        val s2 = runCatching { phone.shot() }.getOrNull() ?: return
+        val lines2 = runCatching { runner.lines(s2) }.getOrNull() ?: return
+        val box2 = lines2.filter { it.cy < s2.height * PASTE_BOX_BAND }
+        if (countApprox(box2.joinToString(" ") { it.text }, text) >= 2) {
+            history += "Duplicate paste is still visible after $n backspaces."
+        }
+    }
+
     /** A plan line the app runs itself with OCR; null: not done that way, the model's own action goes on. */
     private suspend fun runOcrStep(step: OcrStep, s: Shot, value: (String) -> Unit): Boolean? {
         val runner = ocrRunner ?: return null
@@ -903,13 +1514,32 @@ class RunLoop(
                 if (!allowed(step.words)) return true
                 // OCR failing is no reason to stop: the model's own point is the fallback
                 val found = try { runner.place(step.words, s) } catch (e: CancellationException) { throw e } catch (e: Exception) { TapText.Found.None }
-                if (found !is TapText.Found.At) { history += "tap \"${step.words}\" by its words: ${TapText.miss(step.words, found)}; tapped where the model saw it"; return null }
+                if (found !is TapText.Found.At) {
+                    history += "tap \"${step.words}\" by its words: ${TapText.miss(step.words, found)}; OCR could not tap it — if it is visible on the screenshot, reply TAP with its x/y instead of waiting"
+                    return null
+                }
                 value(step.words)
-                phone.tap(s, found.x, found.y, step.words); record(tapAction(found.x, found.y, s.width.toDouble(), s.height.toDouble()))
+                phone.tap(s, found.x, found.y, step.words); record(tapAction(found.x, found.y, s.width.toDouble(), s.height.toDouble()), stepHint = step.words)
                 return true
             }
             is OcrStep.Wait -> {
-                val o = runner.wait(step)
+                val tracker = listTracker
+                val o = if (tracker != null && tracker.isCommentPromptWait(step.text)) {
+                    runner.wait(step) { lines ->
+                        if (tracker.screen == ListVisitTracker.Screen.DETAIL) tracker.unavailableNoteReason(lines) else null
+                    }
+                } else {
+                    runner.wait(step)
+                }
+                val unavailable = o.stop
+                    ?: if (!o.ok && tracker != null && tracker.screen == ListVisitTracker.Screen.DETAIL) "wait timeout (${o.line})" else null
+                if (unavailable != null) {
+                    // Dead note / image viewer / any screen without the comment bar: let the model tap the visible
+                    // '<' back arrow (hardware Back is not mapped on ColorOS) instead of waiting for a person.
+                    value("跳过不可评论笔记（$unavailable）")
+                    deadNoteSkip = unavailable
+                    return null
+                }
                 history += "{\"action\": \"wait\", \"text\": ${org.json.JSONObject.quote(step.text)}} -> ${o.line}"
                 value(o.line); action = null; ocrKind = "wait"
                 return o.ok || handBack("wait: ${o.line}")

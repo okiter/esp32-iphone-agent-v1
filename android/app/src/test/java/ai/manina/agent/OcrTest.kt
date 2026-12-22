@@ -1,5 +1,6 @@
 package ai.manina.agent
 
+import ai.manina.agent.act.Action
 import ai.manina.agent.act.ActResult
 import ai.manina.agent.act.readAct
 import ai.manina.agent.api.Ask
@@ -9,8 +10,10 @@ import ai.manina.agent.ocr.Ocr
 import ai.manina.agent.ocr.OcrStep
 import ai.manina.agent.ocr.TapText
 import ai.manina.agent.ocr.TextLine
+import ai.manina.agent.ocr.countApprox
 import ai.manina.agent.ocr.norm
 import ai.manina.agent.run.Brain
+import ai.manina.agent.run.ListVisitTracker
 import ai.manina.agent.run.OcrRunner
 import ai.manina.agent.run.Phone
 import ai.manina.agent.run.RunControl
@@ -30,7 +33,7 @@ class OcrTest {
         val did = mutableListOf<String>()
         private val levels = mutableMapOf<String, Int>()
         override suspend fun shot(): Shot {
-            val l = levels.getOrPut(at) { (levels.size + 1) * 30 }
+            val l = levels.getOrPut(at) { (levels.size + 1) * 60 }
             return Shot("img", 540, 1000, 1080, 2000, 0, ByteArray(Shot.THUMB_W * Shot.THUMB_H) { l.toByte() }, ByteArray(0))
         }
         override suspend fun read(s: Shot) = map[at].orEmpty()
@@ -40,6 +43,7 @@ class OcrTest {
         override suspend fun back() = go("back")
         override suspend fun home() = go("home")
         override suspend fun type(text: String) = go("type $text")
+        override suspend fun erase(count: Int) = go("erase $count")
         override suspend fun open(app: String): Boolean { go("open $app"); return true }
         override fun isInstalled(app: String) = false
         override suspend fun reset() {}
@@ -79,6 +83,37 @@ class OcrTest {
         // a tab label at the foot: aimed up at its icon
         val tab = TapText.find("订单", listOf(line("订单", 0, 960, 100, 20)), 540, 1000) as TapText.Found.At
         assertEquals(940.0, tab.y, 0.01)
+        // OPPO ColorOS ML Kit misreads: 「搜索」 read as 「搜投素」; one edit still hits the button centre
+        val fuzzy = TapText.find("搜索", listOf(line("搜投素", 400, 70)), 540, 1000) as TapText.Found.At
+        assertEquals(450.0, fuzzy.x, 0.01)
+        assertEquals(85.0, fuzzy.y, 0.01)
+        // an unrelated line stays unmatched
+        assertEquals(TapText.Found.None, TapText.find("搜索", listOf(line("推荐清单", 0, 200)), 540, 1000))
+    }
+
+    @Test fun mergesDuplicateOcrBoxesForOneControl() {
+        // Xiaomi M2102J2SC: ML Kit reported the filter chip 「未看过」 twice on overlapping boxes at the same spot.
+        val dup = TapText.find("未看过", listOf(line("未看过", 282, 636, 96, 36), line("未看过", 285, 639, 93, 33)), 540, 1170)
+        assertTrue(dup is TapText.Found.At)
+        assertEquals(330.0, (dup as TapText.Found.At).x, 1.0)
+        // two separate controls with the same label still need the model
+        assertTrue(TapText.find("未看过", listOf(line("未看过", 282, 436, 96, 36), line("未看过", 282, 636, 96, 36)), 540, 1170) is TapText.Found.Several)
+    }
+
+    @Test fun picksFilterChipByRowOptionOrderWhenOcrReadsNeighbourAsSameWords() {
+        // Redmi M2102J2SC: ML Kit read 「已看过」 as 「未看过」, so 未看过 appeared at 207 (已看过) and 332 (未看过).
+        val lines = listOf(
+            line("不限", 30, 620, 50, 30),
+            line("未看过", 180, 620, 54, 30),
+            line("未看过", 305, 620, 54, 30),
+            line("已关注", 430, 620, 50, 30),
+        )
+        val spots = listOf(TapText.Found.At(207.0, 635.0), TapText.Found.At(332.0, 635.0))
+        val picked = ListVisitTracker.pickFilterChipSpot("搜索范围", "未看过", spots, lines)
+        assertEquals(332.0, picked!!.x, 0.01)
+        // a row that does not match the known option layout is left to the model
+        assertNull(ListVisitTracker.pickFilterChipSpot("搜索范围", "未看过", spots, lines.take(3)))
+        assertNull(ListVisitTracker.pickFilterChipSpot("未知维度", "未看过", spots, lines))
     }
 
     @Test fun cardsAndRows() {
@@ -163,6 +198,24 @@ class OcrTest {
         assertEquals("tap 150 315", phone.did.first())
     }
 
+    /**
+     * OPPO ColorOS mouse-pointer mode: the black cursor arrow sits over 「搜索」 so on-device OCR returns None and
+     * the actor defers with WAIT. The loop asks once more for the model's own coordinates and taps there instead of
+     * waiting forever.
+     */
+    @Test fun runLoopFallsBackToModelTapWhenOcrMissesPlanLine() = runTest {
+        val phone = Screens("s", emptyMap()) { _, m -> m }
+        val brain = OneBrain(mutableListOf(
+            """{"op":"WAIT","op_prob":0.9,"step":"tap \"搜索\"","step_text":"tap \"搜索\""}""",
+            """{"op":"TAP","op_prob":0.9,"step":"tap \"搜索\"","step_text":"tap \"搜索\"","point":{"x":486,"y":80},"present_prob":0.9}""",
+            """{"op":"DONE","op_prob":0.9,"step":"done"}""",
+        ))
+        val s = RunLoop(brain, phone, "搜索装备", steps = "tap \"搜索\"", ocr = phone).run()
+        assertEquals("done", s.status)
+        assertEquals(listOf("tap 486 80"), phone.did)
+        assertTrue(s.steps.any { it.action == "tap" })
+    }
+
     /** wait "X" that never shows: the person is asked (no planner here), never a silent loop. */
     @Test fun runLoopWaitTimeoutAsks() = runTest {
         val phone = Screens("s", emptyMap()) { s, _ -> s }
@@ -173,5 +226,143 @@ class OcrTest {
         assertEquals("needs", s.status)
         assertTrue(asked, asked.contains("did not show"))
         assertEquals("wait", s.steps.last().action)
+    }
+
+    @Test fun countsApproximateRepeatedPaste() {
+        val text = "太实用了，先收藏起来周末去试试！"
+        assertEquals(1, countApprox(text, text))
+        assertEquals(2, countApprox("$text$text", text))
+        // ML Kit misreads one glyph of one copy: still counted as two
+        assertEquals(2, countApprox("${text}太实用了，先收藏起来周末去试拭！", text))
+        assertEquals(1, countApprox("太实用了，先收藏起来周末去试试！", text))
+        assertEquals(0, countApprox("这里没有任何相同的话", text))
+    }
+
+    /**
+     * OPPO dead note: tapping a card shows 「当前内容无法展示」 then auto-jumps to the author's profile; the plan's
+     * `wait "说点什么"` used to time out and hand back to the person. The loop stops the wait, asks the model to tap
+     * the visible '<' back arrow (hardware Back is not mapped on ColorOS), and when the model echoes the same wait
+     * line on the list it re-asks the model instead of waiting on the wrong screen.
+     */
+    @Test fun runLoopSkipsUnavailableNoteAndReturnsToList() = runTest {
+        val tracker = ListVisitTracker(targetCount = 1, commentPool = listOf("好"), searchKeyword = "")
+        tracker.onAction(Action("tap", 500, 700), changed = true) // LIST -> DETAIL
+        val dead = listOf(line("当前内容无法展示", 150, 400, 300), line("跳转Ta的主页 · 2秒", 100, 470, 350))
+        val phone = Screens("detail", mapOf("detail" to dead, "list" to emptyList())) { s, m ->
+            if (m.startsWith("tap ") || m == "back") "list" else s
+        }
+        val brain = OneBrain(mutableListOf(
+            """{"op":"WAIT","op_prob":0.9,"step":"s","step_text":"wait \"说点什么\" 8"}""",
+            """{"op":"TAP","op_prob":0.9,"step":"s","step_text":"点击左上角的返回箭头","point":{"x":48,"y":60},"present_prob":0.9}""",
+            """{"op":"WAIT","op_prob":0.9,"step":"s","step_text":"wait \"说点什么\" 8"}""",
+            """{"op":"DONE","op_prob":0.9,"step":"done","answer":"ok"}""",
+        ))
+        val state = RunLoop(
+            brain, phone, "g", steps = "wait \"说点什么\" 8",
+            ocr = phone, listTracker = tracker, startHome = false,
+        ).run()
+        assertEquals("done", state.status)
+        assertEquals(listOf("tap 48 60"), phone.did)
+        assertEquals(ListVisitTracker.Screen.LIST, tracker.screen)
+        assertEquals(0, tracker.completedCount)
+        assertTrue(state.steps.any { it.action == "tap" && it.value.contains("跳过不可评论笔记") })
+    }
+
+    /**
+     * ColorOS does not map Esc to Back: the note stays open even if an unrelated toast/overlay changed the frame.
+     * The loop reports that Back as "screen did NOT change" (OCR still sees the note detail) so the model taps '<'.
+     */
+    @Test fun runLoopReportsBackAsUnchangedWhileNoteDetailRemains() = runTest {
+        val tracker = ListVisitTracker(targetCount = 1, commentPool = listOf("好"), searchKeyword = "")
+        tracker.onAction(Action("tap", 500, 700), changed = true) // LIST -> DETAIL
+        tracker.onAction(Action("type", text = "好"), changed = true) // commented, then sent (sheet closed)
+        tracker.onAction(Action("tap", 885, 484), changed = true, majorChange = true, stepText = "tap 发送")
+        val detail = listOf(line("说点什么...", 100, 950, 200))
+        val phone = Screens("detail1", mapOf("detail1" to detail, "detail2" to detail, "list" to emptyList())) { s, m ->
+            when {
+                m == "back" -> "detail2" // Back didn't leave the note, but the frame still changed (toast/overlay)
+                m.startsWith("tap ") -> "list"
+                else -> s
+            }
+        }
+        val histories = mutableListOf<String>()
+        val answers = ArrayDeque(mutableListOf(
+            readAct("""{"op":"BACK","op_prob":0.9,"step":"返回"}"""),
+            readAct("""{"op":"TAP","op_prob":0.9,"step":"s","step_text":"点击左上角 < 返回列表","point":{"x":50,"y":75},"present_prob":0.9}"""),
+            readAct("""{"op":"DONE","op_prob":0.9,"step":"done","answer":"ok"}"""),
+        ))
+        val brain = object : Brain {
+            override suspend fun plan(goal: String, image: String, runId: String, ask: Ask): String = ""
+            override suspend fun act(goal: String, image: String, plan: String, history: String, runId: String): ActResult {
+                histories += history
+                return answers.removeFirst()
+            }
+        }
+        val state = RunLoop(brain, phone, "g", steps = "返回", ocr = phone, listTracker = tracker, startHome = false).run()
+        assertEquals("done", state.status)
+        assertEquals(listOf("back", "tap 50 75"), phone.did)
+        assertEquals(ListVisitTracker.Screen.LIST, tracker.screen)
+        assertTrue(histories[1], histories[1].contains("\"action\": \"back\"} -> screen did NOT change"))
+    }
+
+    /** A preset run retries a transient "offscreen"/"lost" model reply instead of pausing for a person. */
+    @Test fun runLoopRetriesTransientOffscreenReplyInPresetFlow() = runTest {
+        val tracker = ListVisitTracker(targetCount = 1, commentPool = listOf("好"), searchKeyword = "")
+        val phone = Screens("s", emptyMap()) { s, _ -> s }
+        val brain = OneBrain(mutableListOf(
+            """{"op":"TAP","op_prob":0.9,"step":"s","step_text":"点击卡片","point":{"x":300,"y":600},"present_prob":0.1}""",
+            """{"op":"DONE","op_prob":0.9,"step":"done","answer":"ok"}""",
+        ))
+        val state = RunLoop(brain, phone, "g", steps = "x", ocr = phone, listTracker = tracker, startHome = false).run()
+        assertEquals("done", state.status)
+        assertTrue(state.steps.any { it.action == "wait" })
+    }
+
+    /** The IME's candidate strip mirrors the clipboard text below the input box; that must not count as a 2nd copy. */
+    @Test fun runLoopKeepsSingleCommentMirroredByImeSuggestion() = runTest {
+        val text = "太实用了，先收藏起来周末去试试！"
+        val tracker = ListVisitTracker(targetCount = 1, commentPool = listOf(text), searchKeyword = "", scriptedFlow = true)
+        tracker.onAction(Action("tap", 500, 700), changed = true) // LIST -> DETAIL
+        tracker.onAction(Action("tap", 212, 962), changed = true) // open the comment sheet
+        assertTrue(tracker.isCommentSheetOpen)
+        val pages = mapOf(
+            "detail" to emptyList<TextLine>(),
+            "typed" to listOf(
+                line(text, 20, 520, 800),                    // comment input box (cy 535 of 1000)
+                line("来自剪贴板", 10, 700, 120),             // IME toolbar
+                line(text, 20, 760, 800),                    // IME candidate strip mirroring the clipboard
+            ),
+        )
+        val phone = Screens("detail", pages) { s, m -> if (m.startsWith("type ")) "typed" else s }
+        val brain = OneBrain(mutableListOf("""{"op":"DONE","op_prob":0.9,"step":"done","answer":"ok"}"""))
+        val state = RunLoop(brain, phone, "g", steps = "输入评论", ocr = phone, listTracker = tracker, startHome = false).run()
+        assertEquals("done", state.status)
+        assertEquals(listOf("type $text"), phone.did)
+    }
+
+    /** OPPO Sogou IME pasted a comment twice; the loop trims the trailing copy with backspaces before moving on. */
+    @Test fun runLoopErasesSecondCopyOfDoublePastedComment() = runTest {
+        val text = "太实用了，先收藏起来周末去试试！"
+        val n = text.codePointCount(0, text.length)
+        val tracker = ListVisitTracker(targetCount = 1, commentPool = listOf(text), searchKeyword = "", scriptedFlow = true)
+        tracker.onAction(Action("tap", 500, 700), changed = true) // LIST -> DETAIL
+        tracker.onAction(Action("tap", 212, 962), changed = true) // open the comment sheet
+        assertTrue(tracker.isCommentSheetOpen)
+        val pages = mapOf(
+            "detail" to emptyList<TextLine>(),
+            "typed" to listOf(line("$text$text", 20, 520, 800)),
+            "repaired" to listOf(line(text, 20, 520, 800)),
+        )
+        val phone = Screens("detail", pages) { s, m ->
+            when {
+                m.startsWith("type ") -> "typed"
+                m.startsWith("erase ") -> "repaired"
+                else -> s
+            }
+        }
+        val brain = OneBrain(mutableListOf("""{"op":"DONE","op_prob":0.9,"step":"done","answer":"ok"}"""))
+        val state = RunLoop(brain, phone, "g", steps = "输入评论", ocr = phone, listTracker = tracker, startHome = false).run()
+        assertEquals("done", state.status)
+        assertEquals(listOf("type $text", "erase $n"), phone.did)
     }
 }

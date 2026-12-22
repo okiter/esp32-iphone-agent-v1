@@ -220,10 +220,13 @@ class Recorder(
     private val queue = Channel<Shot>(Channel.UNLIMITED)
     private val fresh = java.util.concurrent.ConcurrentLinkedQueue<String>()
     @Volatile private var lastRead: ByteArray? = null
+    @Volatile private var closed = false
     private var audits = 0
     private val job = scope.launch {
         while (true) {
-            var s = queue.receive()
+            // receiveCatching() ends the reader cleanly on close(); queue.close() with a suspended receive() would
+            // throw an uncaught ClosedReceiveChannelException in this job and crash the app at the end of every run.
+            var s = queue.receiveCatching().getOrNull() ?: break
             see(s)
             while (true) { val n = queue.tryReceive().getOrNull() ?: break; see(n); s = n }
             val last = lastRead
@@ -283,5 +286,11 @@ class Recorder(
         return found?.let(RecordAudit::reason)
     }
 
-    fun close() { queue.close(); job.cancel(); scope.cancel() }
+    fun close() {
+        if (closed) return
+        closed = true
+        queue.close()
+        job.cancel()
+        scope.cancel()
+    }
 }

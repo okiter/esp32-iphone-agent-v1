@@ -32,3 +32,70 @@ fun norm(s: String): String {
 /** Full-width folded, lower case, no spaces: "￥ 75.4" and "¥75.4" are the same (iOS Each.fold). Keeps signs. */
 fun fold(s: String): String =
     java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC).lowercase().filterNot { it.isWhitespace() }
+
+/**
+ * Best approximate occurrence of [want] in [text] (edit distance up to [maxEdits], the matched stretch within one
+ * character of [want]'s length); returns `edits to startIndex` in code points, or null when nothing is that close.
+ * On-device ML Kit occasionally misreads CJK UI fonts by one character (OPPO PAAM00: 「搜索」 -> 「搜投素」,
+ * 「推荐」 -> 「堆荐」); exact/contains matches still win, this is only the fallback.
+ */
+fun approxFind(text: String, want: String, maxEdits: Int = 1): Pair<Int, Int>? {
+    if (want.isEmpty() || text.isEmpty() || maxEdits < 0) return null
+    val a = text.codePoints().toArray()
+    val b = want.codePoints().toArray()
+    if (a.size <= b.size + maxEdits) {
+        val d = editDistance(a, 0, a.size, b)
+        return if (d <= maxEdits) d to 0 else null
+    }
+    var bestEdit = maxEdits + 1
+    var bestStart = -1
+    val lo = maxOf(1, b.size - maxEdits)
+    val hi = minOf(a.size, b.size + maxEdits)
+    for (len in lo..hi) {
+        for (start in 0..a.size - len) {
+            val d = editDistance(a, start, len, b)
+            if (d < bestEdit) {
+                bestEdit = d
+                bestStart = start
+                if (bestEdit == 0) return 0 to start
+            }
+        }
+    }
+    return if (bestStart >= 0) bestEdit to bestStart else null
+}
+
+/**
+ * How many times [want] appears in [text] (normalized letters/digits only), tolerating one or two OCR misreads per
+ * copy. Used on preset runs to detect a pasted comment that the IME inserted twice (ColorOS + Sogou on OPPO PAAM00:
+ * one `Ctrl+V` sometimes doubles the text, 2026-12-21).
+ */
+fun countApprox(text: String, want: String, maxEdits: Int = 2): Int {
+    val w = norm(want)
+    val wLen = w.codePointCount(0, w.length)
+    if (wLen < 4) return 0
+    val budget = maxOf(1, minOf(maxEdits, wLen / 6))
+    var rest = norm(text)
+    var count = 0
+    while (rest.isNotEmpty()) {
+        val m = approxFind(rest, w, budget) ?: break
+        count++
+        val skip = m.second + maxOf(1, wLen - 1)
+        if (skip >= rest.codePointCount(0, rest.length)) break
+        rest = rest.substring(rest.offsetByCodePoints(0, skip))
+    }
+    return count
+}
+
+private fun editDistance(a: IntArray, start: Int, len: Int, b: IntArray): Int {
+    var prev = IntArray(b.size + 1) { it }
+    for (i in 1..len) {
+        val cur = IntArray(b.size + 1)
+        cur[0] = i
+        for (j in 1..b.size) {
+            val cost = if (a[start + i - 1] == b[j - 1]) 0 else 1
+            cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+        }
+        prev = cur
+    }
+    return prev[b.size]
+}
