@@ -937,8 +937,11 @@ class ListVisitTrackerTest {
     @Test fun detectsMergedFilterChipRowAsListChrome() {
         assertTrue(RunLoop.isListChipRow("综合 最新 二手闲置 穷人版 一整套"))
         assertTrue(RunLoop.isListChipRow("综合 最新 可购买 二手闲置"))
+        // Xiaohongshu appends query-specific chips outside the fixed label list (Redmi M2102J2SC: 北京攀岩).
+        assertTrue(RunLoop.isListChipRow("综合 最新 搭子组队 体验课 公开课 人少"))
         assertFalse(RunLoop.isListChipRow("收一些桌椅 #二手闲置 #户外桌椅"))
         assertFalse(RunLoop.isListChipRow("露营装备推荐"))
+        assertFalse(RunLoop.isListChipRow("综合 最新 攀岩搭子攻略分享"))
     }
 
     @Test fun runLoopSkipsAiSummaryCardCandidatesWhenRecoveringListChoice() = runTest {
@@ -973,7 +976,7 @@ class ListVisitTrackerTest {
                     listOf(
                         TextLine("ai总结7130人真实经验生成", 60, 520, 460, 560),
                         TextLine("露营装备从扎营到做饭都覆盖了新手和过夜党", 40, 200, 500, 260),
-                        TextLine("综合 最新 二手闲置 穷人版 一整套", 20, 600, 520, 640),
+                        TextLine("综合 最新 搭子组队 体验课 公开课 人少", 20, 600, 520, 640),
                         TextLine("12.20实况｜雪超厚｜琉璃坝速去下山都", 40, 910, 500, 950),
                     )
                 } else {
@@ -1010,6 +1013,86 @@ class ListVisitTrackerTest {
         assertEquals(2, state.steps.count { it.action == "type" && it.value == "好棒" })
         assertFalse("AI summary card candidate must not reach the phone", phone.did.contains("tap 250,300"))
         assertFalse("merged filter chip row must not reach the phone", phone.did.contains("tap 443,574"))
+        // OCR title at cy=930 (just below CARD_MAX_Y) is tapped at the clamped y=890 in that card column.
+        assertTrue(phone.did.contains("tap 270,890"))
+    }
+
+    @Test fun runLoopRejectsTapOnIndividualDynamicChipRowWhenRecoveringListChoice() = runTest {
+        val kv = MemoryKV()
+        val coordStore = LearnedCoordStore(kv, deviceKey = "CustomPhone_L2")
+        val scope = coordStore.scopeKey("xhs_search_comment", 1080, 2340)
+        val learned = mapOf(
+            LearnedCoordStore.Slots.ALBUM_ICON to ListVisitTracker.Spot(240, 790),
+            LearnedCoordStore.Slots.albumCheckbox(2) to ListVisitTracker.Spot(520, 310),
+            LearnedCoordStore.Slots.ALBUM_DONE to ListVisitTracker.Spot(840, 915),
+            LearnedCoordStore.Slots.SEND_ATTACHED to ListVisitTracker.Spot(850, 720),
+            LearnedCoordStore.Slots.DETAIL_BACK to ListVisitTracker.Spot(75, 95),
+        )
+        repeat(3) { learned.forEach { (slot, spot) -> coordStore.commitRun(scope, mapOf(slot to listOf(spot))) } }
+
+        val rendered = PresetRenderer.render(
+            PresetRegistry.xhsSearchComment,
+            mapOf(
+                "keyword" to "攀岩",
+                "comment_count" to "2",
+                "comments" to "好棒",
+                "emoji_mode" to "custom_album",
+                "emoji_pos" to "2",
+            ),
+            zh = true,
+        )
+        val phone = MovingPhone(frameW = 1080, frameH = 2340)
+        val ocr = object : Ocr {
+            override suspend fun read(s: Shot): List<TextLine> =
+                // Redmi M2102J2SC (2026-12-23): XHS shows the tabs and the query-specific chip row one chip per
+                // OCR line rather than merging the row. The chips sit at y≈205‰ — inside CARD_MIN_Y..CARD_MAX_Y —
+                // so a model tap on 「搭子组队」 must be rejected as header chrome and fall back to a card title.
+                if (phone.did.lastOrNull() == "tap 75,95") {
+                    listOf(
+                        TextLine("全部", 20, 120, 70, 150),
+                        TextLine("用户", 120, 120, 170, 150),
+                        TextLine("商品", 220, 120, 270, 150),
+                        TextLine("图片", 320, 120, 370, 150),
+                        TextLine("综合", 20, 190, 70, 220),
+                        TextLine("最新", 100, 190, 150, 220),
+                        TextLine("搭子组队", 180, 190, 280, 220),
+                        TextLine("体验课", 300, 190, 370, 220),
+                        TextLine("公开课", 390, 190, 460, 220),
+                        TextLine("人少", 480, 190, 520, 220),
+                        TextLine("12.20实况｜雪超厚｜琉璃坝速去下山都", 40, 910, 500, 950),
+                    )
+                } else {
+                    emptyList()
+                }
+        }
+        val chipTap = tapJson(354, 204, "点击搜索结果中的第一篇笔记封面")
+        val brain = ScriptedBrain(
+            typed = listOf("攀岩"),
+            typeJson,                               // search keyword via the model
+            tapJson(890, 90, "点击 搜索"),           // confirm search
+            tapJson(280, 710, "打开第 1 篇笔记"),    // open card 1
+            tapJson(260, 930, "点击底部 说点什么"),  // comment sheet -> note 1 runs scripted
+            typeJson,                               // stale plan line echoed on the list
+            typeJson,                               // re-ask 1
+            typeJson,                               // re-ask 2
+            chipTap,                                // recovery prompt 1 -> 「搭子组队」 chip, rejected
+            chipTap,                                // recovery prompt 2 -> rejected
+            chipTap,                                // recovery prompt 3 -> rejected
+            tapJson(246, 948, "点击底部 说点什么"),  // OCR picks the card title below the chips -> sheet -> scripted done
+        )
+        val state = RunLoop(
+            brain,
+            phone,
+            rendered.goal,
+            startHome = false,
+            ocr = ocr,
+            coordStore = coordStore,
+            coordIntentKey = "xhs_search_comment",
+            listTracker = ListVisitTracker.forPresetGoal(rendered.goal, coordStore, "xhs_search_comment"),
+        ).run()
+        assertEquals("done", state.status)
+        assertEquals(2, state.steps.count { it.action == "type" && it.value == "好棒" })
+        assertFalse("dynamic filter chip candidate must not reach the phone", phone.did.contains("tap 354,204"))
         // OCR title at cy=930 (just below CARD_MAX_Y) is tapped at the clamped y=890 in that card column.
         assertTrue(phone.did.contains("tap 270,890"))
     }

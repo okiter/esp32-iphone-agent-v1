@@ -153,16 +153,23 @@ class RunLoop(
             "综合", "最新", "最热", "可购买", "二手闲置", "穷人版", "一整套", "爆款", "求购", "附近", "同城",
         )
 
+        /** Top share of the list screen where the tabs / filter chip rows sit above the first note cards. */
+        private const val LIST_HEADER_BAND = 0.30
+
         /**
          * True for the list's sort/filter chip row. On some phones ML Kit merges the whole row into one OCR line
-         * (「综合 最新 二手闲置 穷人版 一整套」); it is page chrome, not a note title.
+         * (「综合 最新 二手闲置 穷人版 一整套」); it is page chrome, not a note title. Xiaohongshu also adds
+         * query-specific chips outside [LIST_CHIP_LABELS] (「搭子组队」「体验课」「公开课」「人少」…), so a merged row
+         * with at least two known labels and only short label tokens still counts.
          */
         internal fun isListChipRow(text: String): Boolean {
             val t = text.trim()
             if (t in LIST_CHIP_LABELS) return true
             val tokens = t.split(Regex("\\s+")).filter { it.isNotEmpty() }
             if (tokens.size >= 3 && tokens.all { tok -> LIST_CHIP_LABELS.any { tok.contains(it) } }) return true
-            return LIST_CHIP_LABELS.count { t.contains(it) } >= 4
+            if (LIST_CHIP_LABELS.count { t.contains(it) } >= 4) return true
+            val known = tokens.count { tok -> LIST_CHIP_LABELS.any { tok.contains(it) } }
+            return tokens.size >= 4 && known >= 2 && tokens.all { it.length <= 4 }
         }
         /** Help reasons, in English (run.json, history); ui shows them localized (AppViewModel.helpText). */
         val WHY = mapOf(
@@ -398,8 +405,19 @@ class RunLoop(
     /** OCR-derived page chrome on the list: AI 总结/chip header bottom, and top of a 大家都在搜 suggestion block. */
     private data class ListChrome(val headerBottom: Double?, val suggestionsTop: Double?)
 
-    private fun listChromeOf(lines: List<TextLine>): ListChrome {
-        val headerBottom = lines.filter { aiSummaryCardLine(it.text) || isListChipRow(it.text) }.maxOfOrNull { it.cy }
+    private fun listChromeOf(lines: List<TextLine>, height: Int): ListChrome {
+        // Tabs and query-specific chips (综合 / 最新 / 搭子组队 / 体验课 …) form horizontal rows of short labels
+        // above the note cards. ML Kit sometimes merges a row into one line (isListChipRow), sometimes reads each
+        // chip on its own; count both as header chrome so a model tap on a chip can never pass as a note card.
+        val topShort = lines.filter { line ->
+            val n = norm(line.text).length
+            n in 1..6 && line.cy <= height * LIST_HEADER_BAND
+        }
+        val shortRows = topShort.filter { line ->
+            topShort.count { other -> kotlin.math.abs(other.cy - line.cy) <= maxOf(12.0, line.height * 1.2) } >= 3
+        }
+        val chromeLines = lines.filter { aiSummaryCardLine(it.text) || isListChipRow(it.text) } + shortRows
+        val headerBottom = chromeLines.maxOfOrNull { it.bottom.toDouble() }
         val suggestionsTop = lines.filter {
             it.text.contains("大家都在搜") || it.text.contains("猜你想搜")
         }.minOfOrNull { it.cy }
@@ -428,7 +446,7 @@ class RunLoop(
         } catch (_: Exception) {
             return null
         }
-        val chrome = listChromeOf(lines)
+        val chrome = listChromeOf(lines, s.height)
         for (line in lines) {
             if (norm(line.text).length < 6) continue
             // Note titles live in a single column of the two-column grid; a near-full-width line is page chrome.
@@ -458,7 +476,7 @@ class RunLoop(
         } catch (_: Exception) {
             return null
         }
-        return listChromeOf(lines)
+        return listChromeOf(lines, s.height)
     }
 
     private data class ListChoice(val res: ActResult, val decision: Decision, val text: String)
