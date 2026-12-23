@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Placeholder brand color for the white-label UI; replace with final brand assets later. -->
-    <color name="brand_placeholder">#B8660A</color>
+    <!-- Brand navy background (matches the app icon) for adaptive launcher icon. -->
+    <color name="brand_placeholder">#0C2546</color>
 </resources>

@@ -219,3 +219,8 @@
   - 已走查通过：系统应用信息页显示「新媒体获客助手」+ 占位图标；设置页无账号入口且保留 `credit`；模型页无 Manina Free/“M” 标识（服务商列表无 Manina AI Free）；工具页无 manina.ai 文档链接；文件›日志页无发送给客服区块；回放页无 Report 入口；引导仅 Welcome→Board 两步且无隐私政策/硬件链接；关于/致谢/免责声明/隐私页文案与链接符合 spec；模拟旧数据 `llm_provider=manina` 时首页显示“选择模型”拦截，模型页显示“未选择”+ 中性图标 + 提示，随后已恢复设备原始 prefs（`llm_provider=others`）。
   - 已知残留（spec Flagged #5 / 用户数据）：`About › Logs` 的原始 logcat 行仍含包名 `ai.manina.agent.debug`；设置/模型页显示的本机模型名 `manina-hd-local` 为用户自有配置数据，不属 UI 品牌文案。
   - 复验：修复后 `verify.sh --offline` → `VERIFY SUCCEEDED: tasks=assembleOssDebug testOssDebugUnitTest`；`assemblePlayDebug` → `BUILD SUCCESSFUL`。
+- 2026-12-23 正式图标替换（owner 提供 1536×1536 PNG：深蓝底 + 白色对话气泡/上升趋势箭头）：
+  - 用 JDK AWT 生成 `mipmap-*/ic_launcher.png`（圆角透明底）、`drawable-nodpi/ic_launcher_full.png`（432×432 全幅，供自适应前景）、`drawable-nodpi/logo.png`（512×512 圆角）；`values/colors_brand.xml` 的 `brand_placeholder` 改为图标深蓝 `#0C2546`。
+  - `mipmap-anydpi-v26/ic_launcher.xml` 前景直接引用 `@drawable/ic_launcher_full`，删除不再使用的 `drawable/ic_launcher_inset.xml`。
+  - `ui/AgentFace.kt` 改为显示 `ic_launcher_full` 图标，保留 hop/shake/呼吸与 Sleeping 变暗动效；`drawable/ic_agent_glyph.xml`、`drawable/ic_notification.xml` 改写为对话气泡 + 上升箭头的单色矢量 glyph。
+  - 验证：`android/tools/verify.sh --offline` → `VERIFY SUCCEEDED: tasks=assembleOssDebug testOssDebugUnitTest`；`assemblePlayDebug` → `BUILD SUCCESSFUL`；真机确认桌面/应用信息图标、首页头像、Tab glyph 显示正常。
