@@ -1097,6 +1097,83 @@ class ListVisitTrackerTest {
         assertTrue(phone.did.contains("tap 270,890"))
     }
 
+    @Test fun runLoopRejectsTapOnDynamicChipRowFromListTypeRetry() = runTest {
+        val kv = MemoryKV()
+        val coordStore = LearnedCoordStore(kv, deviceKey = "CustomPhone_L3")
+        val scope = coordStore.scopeKey("xhs_search_comment", 1080, 2340)
+        val learned = mapOf(
+            LearnedCoordStore.Slots.ALBUM_ICON to ListVisitTracker.Spot(240, 790),
+            LearnedCoordStore.Slots.albumCheckbox(2) to ListVisitTracker.Spot(520, 310),
+            LearnedCoordStore.Slots.ALBUM_DONE to ListVisitTracker.Spot(840, 915),
+            LearnedCoordStore.Slots.SEND_ATTACHED to ListVisitTracker.Spot(850, 720),
+            LearnedCoordStore.Slots.DETAIL_BACK to ListVisitTracker.Spot(75, 95),
+        )
+        repeat(3) { learned.forEach { (slot, spot) -> coordStore.commitRun(scope, mapOf(slot to listOf(spot))) } }
+
+        val rendered = PresetRenderer.render(
+            PresetRegistry.xhsSearchComment,
+            mapOf(
+                "keyword" to "攀岩",
+                "comment_count" to "2",
+                "comments" to "好棒",
+                "emoji_mode" to "custom_album",
+                "emoji_pos" to "2",
+            ),
+            zh = true,
+        )
+        val phone = MovingPhone(frameW = 1080, frameH = 2340)
+        val ocr = object : Ocr {
+            override suspend fun read(s: Shot): List<TextLine> =
+                // Redmi M2102J2SC run 178aa65b: the list TYPE retry itself answered TAP on 「搭子组队」 (y≈204‰)
+                // instead of waiting for recoverListChoice, so the chrome gate must run on retry taps too.
+                if (phone.did.lastOrNull() == "tap 75,95") {
+                    listOf(
+                        TextLine("全部", 20, 120, 70, 150),
+                        TextLine("用户", 120, 120, 170, 150),
+                        TextLine("商品", 220, 120, 270, 150),
+                        TextLine("图片", 320, 120, 370, 150),
+                        TextLine("综合", 20, 190, 70, 220),
+                        TextLine("最新", 100, 190, 150, 220),
+                        TextLine("搭子组队", 180, 190, 280, 220),
+                        TextLine("体验课", 300, 190, 370, 220),
+                        TextLine("公开课", 390, 190, 460, 220),
+                        TextLine("人少", 480, 190, 520, 220),
+                        TextLine("12.20实况｜雪超厚｜琉璃坝速去下山都", 40, 910, 500, 950),
+                    )
+                } else {
+                    emptyList()
+                }
+        }
+        val chipTap = tapJson(352, 204, "点击搜索结果中的第一篇笔记封面")
+        val brain = ScriptedBrain(
+            typed = listOf("攀岩"),
+            typeJson,                               // search keyword via the model
+            tapJson(890, 90, "点击 搜索"),           // confirm search
+            tapJson(280, 710, "打开第 1 篇笔记"),    // open card 1
+            tapJson(260, 930, "点击底部 说点什么"),  // comment sheet -> note 1 runs scripted
+            typeJson,                               // stale plan line echoed on the list
+            chipTap,                                // list TYPE retry 1 -> 「搭子组队」 chip, rejected by chrome gate
+            chipTap,                                // recovery prompt 1 -> chip, rejected
+            chipTap,                                // recovery prompt 2 -> rejected
+            chipTap,                                // recovery prompt 3 -> rejected
+            tapJson(246, 948, "点击底部 说点什么"),  // OCR picks the card title below the chips -> sheet -> scripted done
+        )
+        val state = RunLoop(
+            brain,
+            phone,
+            rendered.goal,
+            startHome = false,
+            ocr = ocr,
+            coordStore = coordStore,
+            coordIntentKey = "xhs_search_comment",
+            listTracker = ListVisitTracker.forPresetGoal(rendered.goal, coordStore, "xhs_search_comment"),
+        ).run()
+        assertEquals("done", state.status)
+        assertEquals(2, state.steps.count { it.action == "type" && it.value == "好棒" })
+        assertFalse("chip tap from list TYPE retry must not reach the phone", phone.did.contains("tap 352,204"))
+        assertTrue(phone.did.contains("tap 270,890"))
+    }
+
     @Test fun runLoopSwipesGentlyWhenRecoveryCandidatesAreAllVisited() = runTest {
         val kv = MemoryKV()
         val coordStore = LearnedCoordStore(kv, deviceKey = "CustomPhone_M")

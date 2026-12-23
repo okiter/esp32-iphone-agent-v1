@@ -1413,6 +1413,33 @@ class RunLoop(
             history.clear()
             history.addAll(historyBefore)
         }
+        // A tap on the search results header chrome (tabs, filter chip rows, AI 总结 card or search suggestions) is
+        // never a note card, even when its y falls inside CARD_MIN_Y..CARD_MAX_Y (Redmi: 「搭子组队」 chip at
+        // y≈175‰). The list TYPE retry above can return such a tap directly, so validate every list tap before it runs.
+        val listTapTracker = listTracker
+        if (d.kind == "tap" && listTapTracker != null &&
+            listTapTracker.screen == ListVisitTracker.Screen.LIST && listTapTracker.isInAppFlow()
+        ) {
+            val chrome = listOcrChrome(s)
+            if (chrome != null && inListChrome(chrome, s, d.x, d.y)) {
+                val historyBefore = history.toList()
+                history += "Not accepted: that is page chrome (search bar, tabs, filter chips, AI summary card or " +
+                    "search suggestions); tap a regular note card below it on the results list."
+                val choice = recoverListChoice(s, listTapTracker)
+                if (choice != null) {
+                    r = choice.res; d = choice.decision; text = choice.text
+                    history.clear()
+                    history.addAll(historyBefore)
+                    if (d.kind == "done") return finishDone(r, s, value)
+                } else {
+                    history.clear()
+                    history.addAll(historyBefore)
+                    history += "Waiting briefly for a fresh frame instead of tapping list page chrome."
+                    record(Action("wait"), semanticHint(r), false, null)
+                    return true
+                }
+            }
+        }
         val known = { name: String -> phone.isInstalled(name) }
         // A step "打开X" naming an app we know always goes through Open, whatever op the model picked. Not twice in a row.
         val stepApp = appFromStep(text, known)
