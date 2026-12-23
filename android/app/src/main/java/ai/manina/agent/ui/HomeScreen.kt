@@ -86,10 +86,17 @@ data class Blocker(val text: Int, val fix: () -> Unit)
 fun ownModelReady(vm: AppViewModel) =
     ai.manina.agent.model.ModelSettings.of((vm.getApplication<ai.manina.agent.App>()).store).ownModelReady
 
+/** The official vision-model channel: the provider is on it and a key (or sign-in) is present. */
+fun maninaReady(vm: AppViewModel): Boolean {
+    val store = vm.getApplication<ai.manina.agent.App>().store
+    val m = ai.manina.agent.model.ModelSettings.of(store)
+    return m.provider == ai.manina.agent.model.Provider.Manina && vm.credentials != null
+}
+
 fun blocker(vm: AppViewModel): Blocker? = when {
     vm.demo -> null // nothing is needed for the scripted run
     !vm.disclosureAccepted -> Blocker(R.string.blocker_disclosure) { vm.push(Route.Setup(SetupPage.Welcome, true)) }
-    !ownModelReady(vm) -> Blocker(R.string.blocker_model) { vm.push(Route.Settings(SettingsPage.Model)) }
+    !ownModelReady(vm) && !maninaReady(vm) -> Blocker(R.string.blocker_model) { vm.push(Route.Settings(SettingsPage.Model)) }
     needsAiConsent(vm) -> Blocker(R.string.blocker_ai_consent) { vm.push(Route.Settings(SettingsPage.Model)) }
     vm.boardAddress == null -> Blocker(R.string.blocker_board) { vm.push(Route.Setup(SetupPage.Board, true)) }
     vm.needsCalibration -> Blocker(R.string.blocker_calibrate) { vm.push(Route.Calibrate) }

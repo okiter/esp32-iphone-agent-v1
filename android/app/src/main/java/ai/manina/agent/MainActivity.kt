@@ -14,6 +14,7 @@ import ai.manina.agent.ui.AppViewModel
 import ai.manina.agent.ui.BoardItem
 import ai.manina.agent.ui.HomeActions
 import ai.manina.agent.ui.ManinaTheme
+import ai.manina.agent.ui.maninaReady
 import ai.manina.agent.ui.needsAiConsent
 import ai.manina.agent.ui.ownModelReady
 import ai.manina.agent.ui.QuickAskDialog
@@ -318,7 +319,7 @@ class MainActivity : ComponentActivity() {
         when {
             goal.isBlank() -> vm.notice = getString(R.string.need_goal)
             ai.manina.agent.record.DemoRecorder.state.value.busy -> vm.notice = getString(R.string.rec_finish_first)
-            block != null && !(noBoard && vm.boardAddress == null && ownModelReady(vm) && vm.disclosureAccepted && !needsAiConsent(vm)) -> block.fix()
+            block != null && !(noBoard && vm.boardAddress == null && (ownModelReady(vm) || maninaReady(vm)) && vm.disclosureAccepted && !needsAiConsent(vm)) -> block.fix()
             else -> {
                 pendingGoal = goal.trim()
                 pendingSteps = steps
