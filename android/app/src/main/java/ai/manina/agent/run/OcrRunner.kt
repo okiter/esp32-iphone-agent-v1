@@ -54,7 +54,7 @@ class OcrRunner(
         val lines = ocr.read(s)
         val found = TapText.find(words, lines, s.width, s.height)
         if (found !is TapText.Found.At) {
-            Log.w("Manina", "ocr place \"$words\" missed: ${TapText.miss(words, found)} (${lines.size} lines)")
+            Log.w("NewMediaAgent", "ocr place \"$words\" missed: ${TapText.miss(words, found)} (${lines.size} lines)")
         }
         return found
     }

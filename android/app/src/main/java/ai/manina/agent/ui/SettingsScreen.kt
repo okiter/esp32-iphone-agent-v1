@@ -7,7 +7,6 @@ package ai.manina.agent.ui
 import ai.manina.agent.App
 import ai.manina.agent.BuildConfig
 import ai.manina.agent.R
-import ai.manina.agent.api.Credentials
 import ai.manina.agent.data.AskMode
 import ai.manina.agent.ui.SettingsColors.Blue
 import ai.manina.agent.ui.SettingsColors.Gray
@@ -28,20 +27,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PanTool
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Speed
@@ -62,10 +58,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 class SettingsActions(
-    val signIn: () -> Unit,
-    val pasteKey: () -> Unit,
     val openUrl: (String) -> Unit,
-    val email: () -> Unit,
     val language: (() -> Unit)?,
     val notifications: (() -> Unit)?,
     /** The system board picker (pairs the board chosen there). */
@@ -84,9 +77,10 @@ fun SettingsScreen(vm: AppViewModel, a: SettingsActions) {
         LargeTitle(stringResource(R.string.settings))
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             Section(footer = stringResource(if (a.language != null) R.string.s_language_footer else R.string.s_language_footer_old)) {
-                if (ai.manina.agent.BuildConfig.ACCOUNTS) AccountRows(vm, a)
-                SettingsRow(stringResource(R.string.m_model), Icons.Filled.Memory, Teal, ai.manina.agent.model.ModelSettings.of(app.store).let { m ->
-                    if (m.provider == ai.manina.agent.model.Provider.Manina) m.provider.title else m.model().ifEmpty { m.provider.title } },
+                val modelSettings = ai.manina.agent.model.ModelSettings.of(app.store)
+                val modelSubtitle = if (modelSettings.provider == ai.manina.agent.model.Provider.Manina) stringResource(R.string.s_not_set_up)
+                    else modelSettings.model().ifEmpty { modelSettings.provider.title }
+                SettingsRow(stringResource(R.string.m_model), Icons.Filled.Memory, Teal, modelSubtitle,
                     onClick = { vm.push(Route.Settings(SettingsPage.Model)) })
                 val board = vm.boardName ?: vm.boardAddress
                 SettingsRow(stringResource(R.string.board), Icons.Filled.Bluetooth, Blue,
@@ -109,34 +103,12 @@ fun SettingsScreen(vm: AppViewModel, a: SettingsActions) {
                     onClick = { vm.push(Route.Settings(SettingsPage.Privacy)) })
                 SettingsRow(stringResource(R.string.about), Icons.Filled.Info, Gray, onClick = { vm.push(Route.Settings(SettingsPage.About)) })
             }
-            if (vm.credentials != null) Section {
-                SettingsRow(stringResource(R.string.sign_out), Icons.AutoMirrored.Filled.Logout, Red, first = true, chevron = false, onClick = vm::signOut)
-            }
             Text(stringResource(R.string.version, BuildConfig.VERSION_NAME) + " · Android " + Build.VERSION.RELEASE + "\n" + stringResource(R.string.credit),
                 style = Type.footnote, color = p.muted, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = Space.xl, vertical = Space.l))
             BottomSpace()
         }
     }
-}
-
-/** iOS's Model row: here the manina.ai account (or a key), with the ways in while signed out. */
-@Composable
-private fun AccountRows(vm: AppViewModel, a: SettingsActions) {
-    val c = vm.credentials
-    val value = when (c) {
-        is Credentials.Account -> c.email.ifEmpty { "manina.ai" }
-        is Credentials.Key -> stringResource(R.string.key_title)
-        null -> stringResource(R.string.not_signed_in)
-    }
-    SettingsRow(stringResource(R.string.account), Icons.Filled.Person, SettingsColors.Pink, value, first = true,
-        onClick = { vm.push(Route.Setup(SetupPage.Account, true)) })
-    if (c == null && !vm.signingIn) {
-        SettingsRow(stringResource(R.string.sign_in), Icons.Filled.Person, Green, chevron = false, onClick = a.signIn)
-        SettingsRow(stringResource(R.string.paste_key), Icons.Filled.Code, Gray, chevron = false, onClick = a.pasteKey)
-    }
-    if (vm.signingIn) SettingsRow(stringResource(R.string.signing_in), Icons.Filled.Person, Gray, stringResource(R.string.cancel),
-        chevron = false, onClick = vm::cancelSignIn)
 }
 
 /** iOS CalibrationRow: the pen (touch) needs none; the mouse fallback calibrates on its own screen. */
@@ -208,11 +180,11 @@ fun SettingsPageScreen(vm: AppViewModel, page: SettingsPage, a: SettingsActions)
     SettingsPage.Board -> BoardSettingsScreen(vm, a)
     SettingsPage.Diagnostics -> DiagnosticsScreen(vm)
     SettingsPage.Developer -> DeveloperScreen(vm)
-    SettingsPage.Privacy -> PrivacyScreen(vm, a)
-    SettingsPage.About -> AboutScreen(vm, a)
+    SettingsPage.Privacy -> PrivacyScreen(vm)
+    SettingsPage.About -> AboutScreen(vm)
     SettingsPage.Acknowledgements -> AcknowledgementsScreen(vm)
     SettingsPage.Disclaimer -> DisclaimerScreen(vm)
     SettingsPage.Logs -> LogsScreen(vm)
-    SettingsPage.Tools -> ToolsScreen(vm, a)
+    SettingsPage.Tools -> ToolsScreen(vm)
     SettingsPage.Jev -> JevScreen(vm, a)
 }

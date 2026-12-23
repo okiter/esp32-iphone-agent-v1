@@ -7,7 +7,6 @@ import ai.manina.agent.BuildConfig
 import ai.manina.agent.R
 import ai.manina.agent.api.Credentials
 import ai.manina.agent.data.IntentArchive
-import ai.manina.agent.data.IntentShare
 import ai.manina.agent.data.Redactor
 import ai.manina.agent.data.RunShare
 import ai.manina.agent.data.SavedIntent
@@ -106,17 +105,6 @@ fun AppViewModel.intentFile(list: List<SavedIntent>, screenshots: Boolean): File
     val f = File(shareDir(app, "intent"), IntentArchive.fileName(items, app.getString(R.string.ri_intents)))
     f.writeText(IntentArchive.encode(items))
     return f
-}
-
-/** Send to Developer: [item] made anonymous (IntentShare), its screens blurred when included, as a .intent file. */
-suspend fun AppViewModel.developerIntentFile(item: SavedIntent, screenshots: Boolean): File = withContext(Dispatchers.IO) {
-    val base = IntentShare.redact(IntentArchive.item(item, screenshots) { id, f -> app.intents.frame(id, f) }, redactor())
-    val blurred = base.copy(steps = base.steps?.map { s ->
-        s.copy(frame = s.frame?.let(ai.manina.agent.data.B64::decode)?.let { blurForDeveloper(it) }?.let(ai.manina.agent.data.B64::encode))
-    })
-    val f = File(shareDir(app, "send"), IntentArchive.fileName(listOf(blurred), app.getString(R.string.ri_intents)))
-    f.writeText(IntentArchive.encode(listOf(blurred), note = if (screenshots) IntentShare.REVIEW_NOTE else null))
-    f
 }
 
 /** The runs a saved intent started on this phone, newest first. */

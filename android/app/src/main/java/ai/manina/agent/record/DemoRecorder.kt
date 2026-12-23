@@ -49,7 +49,7 @@ data class RecordState(
 }
 
 object DemoRecorder {
-    private const val TAG = "Manina"
+    private const val TAG = "NewMediaAgent"
     const val COUNTDOWN_MS = 5_000L
     /** A screen kept still this long is a step's result. */
     const val STILL_MS = 350L

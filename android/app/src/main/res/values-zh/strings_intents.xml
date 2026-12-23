@@ -30,16 +30,6 @@
     <string name="st_circle">画一个圆</string>
     <string name="st_done">完成</string>
 
-    <string name="sd_title">发给开发者</string>
-    <string name="sd_screens">附带打码后的截图</string>
-    <string name="sd_screens_footer">是否附带截图由你决定，默认不附带。附带时，截图上的文字会在你的手机上打马赛克、状态栏涂黑，邮件还会请我们的模型在任何人查看前把剩下的内容（比如人脸和照片）模糊处理。输入的文字和你的密钥会被移除。发送前你会先看到邮件。</string>
-    <string name="sd_promise">你发来的内容只用于改进 Manina AI 的意图，不会用于任何其他用途。</string>
-    <string name="sd_write_mail">写邮件</string>
-    <string name="sd_send_to">请发送到 %1$s。</string>
-    <string name="sd_subject">意图：%1$s</string>
-    <string name="sd_body">附件：从 Manina AI 分享的一个意图。只有在我选择时才附带截图，且已在我的手机上打码。请只用于改进 Manina AI 的意图，不要用于其他任何用途。</string>
-    <string name="sd_export_footer">通过邮件把好用的意图分享给我们。截图会先打码。</string>
-    <string name="sd_preparing">正在准备…</string>
 
     <string name="s_look_ahead">提前看</string>
     <string name="s_look_ahead_footer">提前看：屏幕基本静止时就开始下一次模型请求。默认开启；如果之后屏幕变了，这次请求会被丢弃，手势发出前也会对照最新画面再检查一次。</string>

@@ -34,7 +34,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Pause
@@ -66,7 +65,6 @@ class HomeActions(
     val start: (goal: String, steps: String, noBoard: Boolean) -> Unit,
     val stop: () -> Unit,
     val next: () -> Unit,
-    val report: (ReportTarget) -> Unit,
     /** ▶ on a saved intent: its instruction and checklist, its steps, the run linked to it. */
     val startIntent: (SavedIntent) -> Unit,
     /** Launch a validated parameterized fixed business intent directly. */
@@ -85,13 +83,13 @@ class HomeActions(
 /** The first thing missing before a run, and what fixes it. */
 data class Blocker(val text: Int, val fix: () -> Unit)
 
+fun ownModelReady(vm: AppViewModel) =
+    ai.manina.agent.model.ModelSettings.of((vm.getApplication<ai.manina.agent.App>()).store).ownModelReady
+
 fun blocker(vm: AppViewModel): Blocker? = when {
     vm.demo -> null // nothing is needed for the scripted run
     !vm.disclosureAccepted -> Blocker(R.string.blocker_disclosure) { vm.push(Route.Setup(SetupPage.Welcome, true)) }
-    // Your own model (Settings › Model) needs no Manina sign-in, nor Manina AI Free on an enrolled install.
-    vm.credentials == null && !vm.freeEnrolled && !ai.manina.agent.model.ModelSettings.of((vm.getApplication<ai.manina.agent.App>()).store).ownModelReady ->
-        if (ai.manina.agent.BuildConfig.ACCOUNTS) Blocker(R.string.blocker_sign_in) { vm.push(Route.Setup(SetupPage.Account, true)) }
-        else Blocker(R.string.blocker_model) { vm.push(Route.Settings(SettingsPage.Model)) }
+    !ownModelReady(vm) -> Blocker(R.string.blocker_model) { vm.push(Route.Settings(SettingsPage.Model)) }
     needsAiConsent(vm) -> Blocker(R.string.blocker_ai_consent) { vm.push(Route.Settings(SettingsPage.Model)) }
     vm.boardAddress == null -> Blocker(R.string.blocker_board) { vm.push(Route.Setup(SetupPage.Board, true)) }
     vm.needsCalibration -> Blocker(R.string.blocker_calibrate) { vm.push(Route.Calibrate) }
@@ -126,7 +124,7 @@ fun HomeScreen(vm: AppViewModel, run: RunState?, instruction: Instruction, instr
             vm.notice?.let { Notice(it, vm.noticeOk) }
             if (running && run!!.help.isNotEmpty()) HelpPanel(run, run.steps.count { it.n > 0 }, a.answer)
             if (run != null) LiveSection(vm, run, running, instruction, instructionText, a)
-            else if (last != null) LastRunSection(vm, last, a)
+            else if (last != null) LastRunSection(vm, last)
             PresetIntentSection(vm)
             Spacer(Modifier.heightIn(min = Space.l))
         }
@@ -173,7 +171,7 @@ private fun Hero(vm: AppViewModel, run: RunState?, block: Blocker?, instruction:
         run != null && outcome(run.status) == Outcome.Done -> R.string.greet_done
         run != null && outcome(run.status) == Outcome.Failed -> R.string.greet_failed
         vm.demo -> R.string.demo_greet
-        vm.boardAddress == null && vm.credentials != null -> R.string.greet_no_board
+        vm.boardAddress == null && ownModelReady(vm) -> R.string.greet_no_board
         block != null -> R.string.greet_setup
         else -> null
     }
@@ -197,9 +195,8 @@ private fun Hero(vm: AppViewModel, run: RunState?, block: Blocker?, instruction:
             StatusChip(stringResource(R.string.chip_screen_recording), Icons.Filled.RadioButtonChecked, true) { vm.tab = Tab.Settings }
             if (vm.boardAddress != null && vm.pointerMode == "mouse" && !vm.demo) StatusChip(stringResource(R.string.chip_pointer), Icons.Filled.Mouse,
                 vm.mouseCal != null) { vm.push(Route.Calibrate) }
-            val signedOut = block?.text == R.string.blocker_sign_in || block?.text == R.string.blocker_model
-            StatusChip(stringResource(R.string.chip_model), Icons.Filled.Psychology, (!signedOut && !needsAiConsent(vm)) || vm.demo) {
-                if (signedOut && ai.manina.agent.BuildConfig.ACCOUNTS) vm.push(Route.Setup(SetupPage.Account, true)) else vm.push(Route.Settings(SettingsPage.Model))
+            StatusChip(stringResource(R.string.chip_model), Icons.Filled.Psychology, (ownModelReady(vm) && !needsAiConsent(vm)) || vm.demo) {
+                vm.push(Route.Settings(SettingsPage.Model))
             }
         }
         if (vm.boardAddress == null && !vm.demo && !running) DemoOffer(vm)
@@ -232,10 +229,7 @@ private fun LiveSection(vm: AppViewModel, run: RunState, running: Boolean, instr
     val lastStep = run.steps.lastOrNull { it.n > 0 && it.action != "done" } // the status line says done
     val frame = rememberFrame(lastStep?.let { TaskBus.shots[it.n] })
     Section(stringResource(if (running) R.string.now else R.string.last_run), trailing = {
-        RunOptions(
-            report = { a.report(ReportTarget(run.id, run.goal, lastStep?.n, lastStep?.let { "${it.op} ${it.text} ${it.value}".trim() } ?: summary)) },
-            delete = if (running) null else ({ TaskBus.run.value = null; vm.deleteRun(run.id) }),
-        )
+        RunOptions(delete = if (running) null else ({ TaskBus.run.value = null; vm.deleteRun(run.id) }))
     }) {
         Row(Modifier.fillMaxWidth().clickable(enabled = !running) { vm.push(Route.Review(run.id)) }.padding(Space.m),
             horizontalArrangement = Arrangement.spacedBy(Space.m)) {
@@ -268,10 +262,10 @@ private fun LiveSection(vm: AppViewModel, run: RunState, running: Boolean, instr
 }
 
 @Composable
-private fun LastRunSection(vm: AppViewModel, run: ai.manina.agent.data.SavedRun, a: HomeActions) {
+private fun LastRunSection(vm: AppViewModel, run: ai.manina.agent.data.SavedRun) {
     val cover = rememberFrame(run.cover, maxSide = 400)
     Section(stringResource(R.string.last_run), trailing = {
-        RunOptions(report = { a.report(ReportTarget(run.id, run.goal, null, run.goal)) }, delete = { vm.deleteRun(run.id) })
+        RunOptions(delete = { vm.deleteRun(run.id) })
     }) {
         Row(Modifier.fillMaxWidth().clickable { vm.push(Route.Review(run.id)) }.padding(Space.m),
             horizontalArrangement = Arrangement.spacedBy(Space.m)) {
@@ -322,17 +316,17 @@ private fun presetPreview(preset: PresetIntent, saved: Map<String, String>, zh: 
     }
 }
 
-/** The Now / Last run header's ellipsis (iOS "Last run options": Delete run), plus Android's Report. */
+/** The Now / Last run header's ellipsis (iOS "Last run options": Delete run). */
 @Composable
-private fun RunOptions(report: () -> Unit, delete: (() -> Unit)?) {
+private fun RunOptions(delete: (() -> Unit)?) {
+    val onDelete = delete ?: return
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }, modifier = Modifier.size(28.dp)) {
             Icon(Icons.Filled.MoreHoriz, stringResource(R.string.last_run_options), tint = p.muted, modifier = Modifier.size(20.dp))
         }
         DropdownMenu(open, { open = false }, containerColor = p.surface) {
-            MenuItem(stringResource(R.string.report), Icons.Filled.Flag) { open = false; report() }
-            if (delete != null) MenuItem(stringResource(R.string.delete_run), Icons.Filled.Delete, destructive = true) { open = false; delete() }
+            MenuItem(stringResource(R.string.delete_run), Icons.Filled.Delete, destructive = true) { open = false; onDelete() }
         }
     }
 }

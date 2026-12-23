@@ -82,7 +82,7 @@ class RecordService : Service() {
             capture.start()
             DemoRecorder.capture(capture, dir) { k -> notify(resources.getQuantityString(R.plurals.rec_screens_n, k, k)) }
         } catch (e: Exception) {
-            if (e !is CancellationException) { Log.w("Manina", "recording failed", e); error = e.message ?: e.toString() }
+            if (e !is CancellationException) { Log.w("NewMediaAgent", "recording failed", e); error = e.message ?: e.toString() }
         } finally {
             capture?.stop()
             DemoRecorder.finished(app, dir, cancelled, error)

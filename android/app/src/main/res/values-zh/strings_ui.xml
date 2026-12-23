@@ -2,7 +2,7 @@
 <resources>
     <string name="tab_agent">助手</string>
     <string name="tab_runs">记录</string>
-    <string name="agent_name">Manina</string>
+    <string name="agent_name">新媒体获客助手</string>
 
     <string name="greet_working">正在做。随时可以在这里或通知里让我停下。</string>
     <string name="greet_help">有一步需要你帮忙。</string>
@@ -37,7 +37,7 @@
     <string name="blocker_sign_in">登录</string>
     <string name="blocker_board">配对板子</string>
     <string name="blocker_calibrate">校准指针</string>
-    <string name="blocker_disclosure">阅读并同意 Manina 的工作方式</string>
+    <string name="blocker_disclosure">阅读并同意新媒体获客助手的工作方式</string>
 
     <string name="no_runs">还没有运行记录</string>
     <string name="no_runs_msg">每次运行都会一步步记录在这里，方便你回放我做了什么。</string>
@@ -85,7 +85,7 @@
 
     <string name="setup_later">稍后</string>
     <string name="setup_done">完成</string>
-    <string name="welcome_title">你好，我是 Manina</string>
+    <string name="welcome_title">你好，我是新媒体获客助手</string>
     <string name="welcome_msg">告诉我一个任务，我在这台手机上帮你完成：通过安卓的屏幕共享看屏幕，用一块小蓝牙板子点按。</string>
     <string name="get_started">开始使用</string>
     <string name="board_title">连接小板</string>
@@ -99,11 +99,6 @@
     <string name="board_try_without">还没有板子？不用板子试试：我显示每一步，你来点。</string>
     <string name="choose_other_board">选择已配对的板子</string>
     <string name="continue_">继续</string>
-    <string name="account_title">给我一个大脑</string>
-    <string name="account_msg">用 manina.ai 账号登录，我就能向 Manina 的模型询问每一步。</string>
-    <string name="signed_in">已登录</string>
-    <string name="key_title">Manina 密钥</string>
-    <string name="key_msg">粘贴你 manina.ai 账号里的密钥。</string>
 
     <string name="general">通用</string>
     <string name="language">语言</string>
@@ -145,7 +140,7 @@
     <string name="files_image_unreadable_msg">你仍然可以分享这个文件。</string>
     <string name="ri_maybe_saved_short">可能已经在我的意图里</string>
     <string name="ri_step_n">第 %1$d 步</string>
-    <!-- Manina AI Free on the gateway (trial/) -->
+    <!-- 网关免费模型服务（trial/） -->
     <string name="m_free_enrolled">本机免费使用</string>
     <string name="free_busy">免费线路繁忙，使用的人比较多，请稍后再试。</string>
     <string name="free_used_up">这台手机的免费次数已用完。添加你自己的模型即可继续使用。</string>
@@ -153,10 +148,9 @@
     <string name="free_cooldown">免费线路两次运行之间需要间隔几秒，请稍后再试。</string>
     <string name="free_time_up">这次免费运行到了时长上限，已暂停。点「继续」从停下的地方接着做。</string>
     <string name="free_interrupted">免费线路的服务器重启了，这次运行已暂停。点「继续」从停下的地方接着做。</string>
-    <string name="free_run_ended">Manina AI 的 AI 服务繁忙或没有响应，这次运行已暂停。稍后点「继续」从停下的地方接着做。</string>
-    <string name="free_unavailable">这台手机目前无法使用免费线路。请登录 manina.ai，或改用你自己的模型。</string>
+    <string name="free_run_ended">AI 服务繁忙或没有响应，这次运行已暂停。稍后点「继续」从停下的地方接着做。</string>
+    <string name="free_unavailable">这台手机目前无法使用免费模型服务。请在 设置 › 模型 中配置你自己的模型服务商。</string>
     <string name="free_optimize_off">免费线路暂未开放「让 AI 优化」。在“设置 › 模型”里添加你自己的服务商即可使用。</string>
     <string name="blocker_model">选择模型</string>
     <string name="free_unavailable_own">这台手机目前无法使用免费线路。可以在 设置 › 模型 里改用你自己的模型。</string>
-    <string name="m_manina_footer_free">Manina AI 免费线路用 Manina 的规划模型和 Manina 自己的执行模型，不需要账号。改用你自己的服务商时，截图会发给那个服务商。</string>
 </resources>

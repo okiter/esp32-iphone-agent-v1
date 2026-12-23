@@ -1,6 +1,6 @@
 // .intent files on Android: Export (ios/IPhoneAgent/UI/IntentExportSheet.swift) shares one or all intents through
 // the share sheet, screenshots off unless switched on; a file opened from another app gets its page
-// (UI/IntentFilePage.swift) to pick what to add. One intent can be sent to us too (Send to Developer, SendIntent.kt).
+// (UI/IntentFilePage.swift) to pick what to add.
 package ai.manina.agent.ui
 
 import ai.manina.agent.R
@@ -19,7 +19,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material3.Icon
@@ -57,10 +56,6 @@ fun IntentExportSheet(vm: AppViewModel, list: List<SavedIntent>, onClose: () -> 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var screenshots by remember { mutableStateOf(false) }
-    var sending by remember { mutableStateOf(false) }
-    if (sending) return Sheet(stringResource(R.string.sd_title), { sending = false }, cancel = stringResource(R.string.back)) {
-        SendIntentContent(vm, list.single())
-    }
     val steps = list.flatMap { it.recorded }
     val screens = steps.count { it.frame != null }
     Sheet(stringResource(if (list.size == 1) R.string.ri_export_intent else R.string.ri_export_intents), onClose, cancel = null,
@@ -92,13 +87,6 @@ fun IntentExportSheet(vm: AppViewModel, list: List<SavedIntent>, onClose: () -> 
             }, first = true) {
                 Icon(Icons.Filled.IosShare, null, tint = p.accent, modifier = Modifier.size(20.dp))
                 Text(stringResource(R.string.ri_share_file), style = Type.body, color = p.accent)
-            }
-        }
-        if (list.size == 1) Section(footer = stringResource(R.string.sd_export_footer)) {
-            ListRow({ sending = true }, first = true) {
-                Icon(Icons.Filled.Email, null, tint = p.accent, modifier = Modifier.size(20.dp))
-                Text(stringResource(R.string.sd_title), style = Type.body, color = p.ink, modifier = Modifier.weight(1f))
-                Chevron()
             }
         }
     }

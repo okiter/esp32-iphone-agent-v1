@@ -1,8 +1,5 @@
 package ai.manina.agent
 
-import ai.manina.agent.api.Credentials
-import ai.manina.agent.api.Links
-import ai.manina.agent.api.Report
 import ai.manina.agent.board.BoardPicker
 import ai.manina.agent.entry.AgentWidget
 import ai.manina.agent.entry.Entries
@@ -16,14 +13,10 @@ import ai.manina.agent.service.instructionText
 import ai.manina.agent.ui.AppViewModel
 import ai.manina.agent.ui.BoardItem
 import ai.manina.agent.ui.HomeActions
-import ai.manina.agent.ui.KeyDialog
-import ai.manina.agent.ui.KeyOfferDialog
 import ai.manina.agent.ui.ManinaTheme
 import ai.manina.agent.ui.needsAiConsent
+import ai.manina.agent.ui.ownModelReady
 import ai.manina.agent.ui.QuickAskDialog
-import ai.manina.agent.ui.ReportDialog
-import ai.manina.agent.ui.ReportSentDialog
-import ai.manina.agent.ui.ReportTarget
 import ai.manina.agent.ui.Root
 import ai.manina.agent.ui.RootActions
 import ai.manina.agent.ui.Route
@@ -65,11 +58,8 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
     private val paired = mutableStateListOf<BoardItem>()
-    private var keyEntry by mutableStateOf(false)
     private var consentFor by mutableStateOf<Boolean?>(null) // the task consent dialog; value = noBoard
-    private var reporting by mutableStateOf<ReportTarget?>(null)
     private var quickAsk by mutableStateOf(false)
-    private var offeredKey by mutableStateOf<String?>(null)
     private var afterPermissions: (() -> Unit)? = null
     private var pendingNoBoard = false
     private var pendingGoal = ""
@@ -160,7 +150,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) entry(intent)
         val actions = RootActions(
             home = HomeActions(start = ::askToStart, stop = { if (vm.demo) MockRunner.stop() else TaskService.stop(this) },
-                next = { moveTaskToBack(true); TaskBus.next.trySend(Unit) }, report = ::report,
+                next = { moveTaskToBack(true); TaskBus.next.trySend(Unit) },
                 // The run looks at the screen again after these: it must see the phone, not Manina.
                 answer = { if (it != "takeover") moveTaskToBack(true); TaskBus.answer.trySend(it) },
                 steer = { TaskBus.steer.trySend(it); if (!TaskBus.paused.value && !vm.demo) moveTaskToBack(true) },
@@ -176,7 +166,7 @@ class MainActivity : ComponentActivity() {
                 stopRecording = { ai.manina.agent.service.RecordService.stop(this) },
                 cancelRecording = { ai.manina.agent.service.RecordService.cancel(this) }),
             settings = SettingsActions(
-                signIn = { vm.signIn(::openTab) }, pasteKey = { keyEntry = true }, openUrl = ::openTab, email = ::emailSupport,
+                openUrl = ::openTab,
                 language = if (Build.VERSION.SDK_INT >= 33) ({ openSettings(Settings.ACTION_APP_LOCALE_SETTINGS) }) else null,
                 notifications = if (Build.VERSION.SDK_INT >= 26) ({ openSettings(Settings.ACTION_APP_NOTIFICATION_SETTINGS) }) else null,
                 findBoard = ::findBoard, withBluetooth = { then -> withPermissions(board = true, then) },
@@ -184,8 +174,7 @@ class MainActivity : ComponentActivity() {
             ),
             setup = SetupActions(findBoard = ::findBoard, pairedBoards = paired, pick = { address ->
                 BoardPicker.device(this, address)?.let { vm.pair(it) }
-            }, signIn = { vm.signIn(::openTab) }, pasteKey = { keyEntry = true }, openUrl = ::openTab),
-            report = ::report,
+            }),
         )
         setContent {
             val run by TaskBus.run.collectAsState()
@@ -195,35 +184,13 @@ class MainActivity : ComponentActivity() {
                 consentFor?.let { noBoard ->
                     TaskConsentDialog(noBoard, onStart = { consentFor = null; capture(noBoard) }, onCancel = { consentFor = null })
                 }
-                if (keyEntry) KeyDialog(onSave = { k -> vm.saveKey(k).also { if (it) keyEntry = false } }, onCancel = { keyEntry = false })
-                reporting?.let { t ->
-                    ReportDialog(t, hasShot = t.step != null && shotFor(t) != null, onSend = { reason, comment, withShot ->
-                        reporting = null
-                        val shot = if (withShot) shotFor(t) else null
-                        vm.sendReport(Report.Draft(t.runId, t.step, t.goal, t.aiText, reason, comment, shot), ::emailReport)
-                    }, onClose = { reporting = null })
-                }
-                vm.sentId?.let { ReportSentDialog(it) { vm.sentId = null } }
                 if (quickAsk) QuickAskDialog(
                     presets = vm.presets,
                     onPickPreset = { preset -> quickAsk = false; home(); vm.push(Route.Preset(preset.id)) },
                     onClose = { quickAsk = false },
                 )
-                offeredKey?.let { k -> KeyOfferDialog(k, onUse = { offeredKey = null; vm.saveKey(k) }, onCancel = { offeredKey = null }) }
             }
         }
-    }
-
-    /** Reports go to Manina's server: not from demo mode, where nothing is sent. */
-    private fun report(t: ReportTarget) {
-        if (vm.demo) vm.notice = getString(R.string.demo_off_here) else reporting = t
-    }
-
-    /** The step's frame: from the live run, else from the saved run on disk. */
-    private fun shotFor(t: ReportTarget): ByteArray? {
-        val n = t.step ?: return null
-        if (TaskBus.run.value?.id == t.runId) TaskBus.shots[n]?.let { return it }
-        return vm.run(t.runId)?.frame(n)?.takeIf { it.exists() }?.readBytes()
     }
 
     private fun openSettings(action: String) {
@@ -279,7 +246,7 @@ class MainActivity : ComponentActivity() {
                     req is EntryRequest.Continue -> continueRun(req.runId, "")
                 }
             }
-            is EntryRequest.Key -> if (!BuildConfig.ACCOUNTS) home() else if (Credentials.isKey(req.key)) offeredKey = req.key else { home(); vm.notice = getString(R.string.key_invalid) }
+            is EntryRequest.Key -> Unit // external key links are ignored in the branded build
         }
     }
 
@@ -351,7 +318,7 @@ class MainActivity : ComponentActivity() {
         when {
             goal.isBlank() -> vm.notice = getString(R.string.need_goal)
             ai.manina.agent.record.DemoRecorder.state.value.busy -> vm.notice = getString(R.string.rec_finish_first)
-            block != null && !(noBoard && vm.boardAddress == null && vm.credentials != null && vm.disclosureAccepted && !needsAiConsent(vm)) -> block.fix()
+            block != null && !(noBoard && vm.boardAddress == null && ownModelReady(vm) && vm.disclosureAccepted && !needsAiConsent(vm)) -> block.fix()
             else -> {
                 pendingGoal = goal.trim()
                 pendingSteps = steps
@@ -424,15 +391,4 @@ class MainActivity : ComponentActivity() {
             .onFailure { runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
     }
 
-    private fun email(subject: String, body: String) {
-        val uri = Uri.parse("mailto:${Links.SUPPORT_EMAIL}?subject=${Uri.encode(subject)}&body=${Uri.encode(body)}")
-        runCatching { startActivity(Intent(Intent.ACTION_SENDTO, uri)) }.onFailure { vm.notice = Links.SUPPORT_EMAIL }
-    }
-
-    /** The report endpoint refused: send the same report by email. */
-    private fun emailReport(d: Report.Draft) = email(getString(R.string.report_subject, d.runId), d.emailBody() + deviceLine())
-
-    private fun emailSupport() = email("Manina Android", "\n\n" + deviceLine())
-
-    private fun deviceLine() = "App ${BuildConfig.VERSION_NAME}, Android ${Build.VERSION.RELEASE}, ${Build.MANUFACTURER} ${Build.MODEL}\n"
 }

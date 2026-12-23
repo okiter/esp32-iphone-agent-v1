@@ -3,7 +3,7 @@
 <resources>
     <string name="tab_agent">Agent</string>
     <string name="tab_runs">Runs</string>
-    <string name="agent_name">Manina</string>
+    <string name="agent_name">新媒体获客助手</string>
 
     <string name="greet_working">Working on it. Stop me anytime, here or in the notification.</string>
     <string name="greet_help">I need your help with one step.</string>
@@ -38,7 +38,7 @@
     <string name="blocker_sign_in">Sign in</string>
     <string name="blocker_board">Pair the board</string>
     <string name="blocker_calibrate">Calibrate the pointer</string>
-    <string name="blocker_disclosure">Read and accept how Manina works</string>
+    <string name="blocker_disclosure">Read and accept how 新媒体获客助手 works</string>
 
     <string name="no_runs">No runs yet</string>
     <string name="no_runs_msg">Every run is recorded here step by step, so you can replay what I did.</string>
@@ -86,7 +86,7 @@
 
     <string name="setup_later">Later</string>
     <string name="setup_done">Done</string>
-    <string name="welcome_title">Hi, I\'m Manina</string>
+    <string name="welcome_title">Hi, I\'m 新媒体获客助手</string>
     <string name="welcome_msg">Tell me a task and I\'ll do it on this phone: I see the screen through Android\'s screen sharing and tap with a small Bluetooth board.</string>
     <string name="get_started">Get started</string>
     <string name="board_title">Connect the board</string>
@@ -100,11 +100,6 @@
     <string name="board_try_without">No board yet? Try without one: I show each step and you tap it.</string>
     <string name="choose_other_board">Choose a paired board</string>
     <string name="continue_">Continue</string>
-    <string name="account_title">Give me a brain</string>
-    <string name="account_msg">Sign in with your manina.ai account so I can ask Manina\'s model for each step.</string>
-    <string name="signed_in">Signed in</string>
-    <string name="key_title">Manina key</string>
-    <string name="key_msg">Paste a key from your manina.ai account.</string>
 
     <string name="general">General</string>
     <string name="language">Language</string>
@@ -146,18 +141,17 @@
     <string name="files_image_unreadable_msg">You can still share the file.</string>
     <string name="ri_maybe_saved_short">May already be in your intents</string>
     <string name="ri_step_n">Step %1$d</string>
-    <!-- Manina AI Free on the gateway (trial/): iOS TrialError / LLMError texts -->
+    <!-- Free model service on the gateway (trial/): iOS TrialError / LLMError texts -->
     <string name="m_free_enrolled">Free on this phone</string>
-    <string name="free_busy">Manina AI Free is busy right now, lots of people are using it. Please try again in a moment.</string>
+    <string name="free_busy">The free model service is busy right now. Please try again in a moment.</string>
     <string name="free_used_up">You\'ve used the free runs on this phone. Add your own model to keep going.</string>
     <string name="free_used_up_today">You\'ve used today\'s free runs on this phone. Try again tomorrow, or add your own model.</string>
-    <string name="free_cooldown">Manina AI Free needs a few seconds between runs. Try again in a moment.</string>
+    <string name="free_cooldown">The free model service needs a few seconds between runs. Try again in a moment.</string>
     <string name="free_time_up">This free run reached its time limit, so it was paused. Tap Continue to pick up where it left off.</string>
     <string name="free_interrupted">The free line\'s server restarted, so this run was paused. Tap Continue to pick up where it left off.</string>
-    <string name="free_run_ended">Manina AI\'s AI service is busy or didn\'t answer, so this run was paused. Tap Continue in a moment to pick up where it left off.</string>
-    <string name="free_unavailable">Manina AI Free isn\'t available on this phone right now. Sign in with manina.ai or use your own model instead.</string>
-    <string name="free_optimize_off">Optimize with AI isn\'t open on Manina AI Free yet. Add your own provider in Settings › Model to use it now.</string>
+    <string name="free_run_ended">The AI service is busy or didn\'t answer, so this run was paused. Tap Continue in a moment to pick up where it left off.</string>
+    <string name="free_unavailable">The free model service isn\'t available on this phone right now. Configure your own model provider in Settings › Model.</string>
+    <string name="free_optimize_off">Optimize with AI isn\'t available on the free model service yet. Add your own provider in Settings › Model to use it now.</string>
     <string name="blocker_model">Choose a model</string>
-    <string name="free_unavailable_own">Manina AI Free isn\'t available on this phone right now. You can use your own model instead (Settings › Model).</string>
-    <string name="m_manina_footer_free">Manina AI Free plans with Manina\'s planner and acts with Manina\'s own model, with no account. With your own provider, screenshots go to that provider instead.</string>
+    <string name="free_unavailable_own">The free model service isn\'t available on this phone right now. Use your own model provider instead (Settings › Model).</string>
 </resources>

@@ -7,7 +7,6 @@ package ai.manina.agent.ui
 import ai.manina.agent.App
 import ai.manina.agent.BuildConfig
 import ai.manina.agent.R
-import ai.manina.agent.api.Links
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -48,26 +47,29 @@ fun UpdateBanners(vm: AppViewModel, busy: Boolean) {
     if (outdated && !busy) Banner(Icons.Filled.Warning, stringResource(R.string.fw_banner_outdated, current.orEmpty())) {
         vm.push(Route.Settings(SettingsPage.Board))
     }
-    if (app.firmware.needsNewerApp(target, current)) Banner(Icons.Filled.Download, stringResource(R.string.fw_banner_needs_app)) {
-        openStore(context)
+    if (app.firmware.needsNewerApp(target, current)) {
+        val text = stringResource(R.string.fw_banner_needs_app)
+        if (BuildConfig.FLAVOR == "play") Banner(Icons.Filled.Download, text) { openStore(context) }
+        else Banner(Icons.Filled.Download, text)
     }
 }
 
 @Composable
-private fun Banner(icon: ImageVector, text: String, onClick: () -> Unit) = Row(
-    Modifier.padding(horizontal = Space.l).clip(CircleShape).background(p.warning.copy(alpha = 0.15f)).clickable(onClick = onClick)
+private fun Banner(icon: ImageVector, text: String, onClick: (() -> Unit)? = null) = Row(
+    Modifier.padding(horizontal = Space.l).clip(CircleShape).background(p.warning.copy(alpha = 0.15f))
+        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
         .padding(horizontal = Space.m, vertical = Space.s),
     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s),
 ) {
     Icon(icon, null, tint = p.warning, modifier = Modifier.size(15.dp))
     Text(text, style = Type.footnote.copy(fontWeight = FontWeight.Medium), color = p.warning, modifier = Modifier.weight(1f, fill = false))
-    Text(stringResource(R.string.update), style = Type.footnote.copy(fontWeight = FontWeight.Bold), color = p.warning)
+    if (onClick != null) Text(stringResource(R.string.update), style = Type.footnote.copy(fontWeight = FontWeight.Bold), color = p.warning)
 }
 
-/** The Play listing for the Play build; the GitHub releases page for the sideloaded one. */
+/** The Play listing for the Play build. */
 fun openStore(context: Context) {
-    val urls = if (BuildConfig.FLAVOR == "play") listOf("market://details?id=${context.packageName}",
-        "https://play.google.com/store/apps/details?id=${context.packageName}") else listOf("${Links.PROJECT}/releases")
+    val urls = listOf("market://details?id=${context.packageName}",
+        "https://play.google.com/store/apps/details?id=${context.packageName}")
     for (url in urls) {
         val ok = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
         if (ok) return

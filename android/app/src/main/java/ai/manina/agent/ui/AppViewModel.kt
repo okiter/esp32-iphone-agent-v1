@@ -7,7 +7,6 @@ import ai.manina.agent.api.ApiError
 import ai.manina.agent.api.Credentials
 import ai.manina.agent.api.Env
 import ai.manina.agent.api.LoginServer
-import ai.manina.agent.api.Report
 import ai.manina.agent.board.BoardLink
 import ai.manina.agent.board.BoardPicker
 import ai.manina.agent.board.HidCommands
@@ -272,7 +271,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         ?: throw IllegalStateException(app.getString(R.string.calibration_failed))
                 }
                 val c = MouseCalibration.from(calClicks[0], calClicks[1])
-                android.util.Log.i("Manina", "calibration: ${MouseCalibration.encode(c)}")
+                android.util.Log.i("NewMediaAgent", "calibration: ${MouseCalibration.encode(c)}")
                 if (!c.plausible()) throw IllegalStateException(app.getString(R.string.calibration_failed))
                 app.saveMouseCalibration(c)
                 mouseCal = c
@@ -288,15 +287,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onCalibrationClick(x: Float, y: Float) {
         if (calibrating) calClicks += x to y
-        android.util.Log.i("Manina", "calibration click $x,$y (recording $calibrating)")
-    }
-
-    /** Sends a report from inside the app; [fallback] gets it when the endpoint refused (email). Returns via [sentId]. */
-    var sentId by mutableStateOf<String?>(null)
-    fun sendReport(d: Report.Draft, fallback: (Report.Draft) -> Unit) {
-        viewModelScope.launch {
-            if (app.api.report(d)) sentId = d.id else fallback(d)
-        }
+        android.util.Log.i("NewMediaAgent", "calibration click $x,$y (recording $calibrating)")
     }
 
     fun switchEnv(e: Env) {
@@ -308,7 +299,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun signIn(open: (String) -> Unit) {
         cancelSignIn()
         val server = LoginServer().also { login = it }
-        if (ai.manina.agent.BuildConfig.DEBUG) android.util.Log.d("Manina", "signin: port ${server.port} state ${server.state}")
+        if (ai.manina.agent.BuildConfig.DEBUG) android.util.Log.d("NewMediaAgent", "signin: port ${server.port} state ${server.state}")
         signingIn = true
         signInJob = viewModelScope.launch {
             try {

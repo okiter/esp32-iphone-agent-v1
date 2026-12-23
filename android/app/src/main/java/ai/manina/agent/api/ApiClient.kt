@@ -42,16 +42,13 @@ class ApiClient(private val auth: Auth) : Brain {
             } catch (e: SocketTimeoutException) {
                 throw ApiError(0, "unavailable", "timeout")
             } catch (e: java.io.IOException) {
-                android.util.Log.w("Manina", "api $path: ${e.javaClass.simpleName}: ${e.message}")
+                android.util.Log.w("NewMediaAgent", "api $path: ${e.javaClass.simpleName}: ${e.message}")
                 throw ApiError(0, "offline", "network", e.message.orEmpty())
             } finally {
                 conn.disconnect()
             }
         }
     }
-
-    /** Sends an in-app report; returns false when the endpoint refused it (the caller falls back to email). */
-    suspend fun report(r: Report.Draft): Boolean = runCatching { call("POST", Report.REPORT_PATH, r.json()) }.isSuccess
 
     suspend fun account(): JSONObject = JSONObject(call("GET", "/api/account", null))
 
@@ -79,7 +76,7 @@ class ApiClient(private val auth: Auth) : Brain {
             .put("history", nullable(history)).put("run_id", runId)
         val reply = call("POST", "/api/playground/act", body, timeoutMs = 15_000)
         return try { readAct(reply) } catch (e: ai.manina.agent.act.InvalidAnswer) {
-            android.util.Log.w("Manina", "act: invalid answer: ${reply.take(600)}") // what the server sent, to fix it there
+            android.util.Log.w("NewMediaAgent", "act: invalid answer: ${reply.take(600)}") // what the server sent, to fix it there
             throw e
         }
     }

@@ -34,7 +34,7 @@ data class RemoteLogConfig(val url: String = "", val token: String = "") {
 }
 
 object RemoteLog {
-    private const val TAG = "Manina"
+    private const val TAG = "NewMediaAgent"
     const val INTERVAL_MS = 30_000L
     /** The server takes at most 2 MB (iOS maxBytes). */
     const val MAX_BYTES = 1_900_000

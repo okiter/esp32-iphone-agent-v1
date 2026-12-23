@@ -29,7 +29,7 @@ class ShareServer(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     companion object {
-        private const val TAG = "Manina"
+        private const val TAG = "NewMediaAgent"
         const val TICK_MS = 250L
         private const val POLL_MS = 40L
         /** The CLI pings every 2 s: a link quiet this long is gone. */

@@ -92,7 +92,7 @@ class ShareService : Service() {
         try {
             begin(intent.getIntExtra(EXTRA_CODE, 0), data)
         } catch (e: Exception) {
-            Log.w("Manina", "share: couldn't start", e)
+            Log.w("NewMediaAgent", "share: couldn't start", e)
             finish("sharing stopped on the phone", e.message ?: e.toString())
         }
         return START_NOT_STICKY
@@ -156,7 +156,7 @@ class ShareService : Service() {
             app.board.ok("heard $line")
             null
         } catch (e: Exception) {
-            Log.i("Manina", "share: offer not left on the board (${e.message})")
+            Log.i("NewMediaAgent", "share: offer not left on the board (${e.message})")
             getString(R.string.cli_share_board_unreachable)
         } finally {
             if (opened && !taskRunning()) app.board.close()

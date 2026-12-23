@@ -89,7 +89,7 @@ class FirmwareUpdater(private val app: App) {
                 _state.value.copy(target = target, release = null, noRelease = false, checkError = e.message)
             }
             _state.value = next.copy(checking = false)
-            Log.i("Manina", "firmware: check $target: ${next.release?.version ?: if (next.noRelease) "none published" else "failed: ${next.checkError}"}")
+            Log.i("NewMediaAgent", "firmware: check $target: ${next.release?.version ?: if (next.noRelease) "none published" else "failed: ${next.checkError}"}")
         }
     }
 
@@ -122,7 +122,7 @@ class FirmwareUpdater(private val app: App) {
         app.scope.launch {
             val before = FirmwareVersion.of(status()?.fw)
             val upBefore = status()?.up ?: 0L
-            Log.i("Manina", "firmware: updating $before -> ${r.ver} via ${net.ip}")
+            Log.i("NewMediaAgent", "firmware: updating $before -> ${r.ver} via ${net.ip}")
             var last: Exception? = null
             for (n in 1..3) {
                 _state.update { it.copy(phase = Phase.Sending, progress = 0.0, attempt = n, message = null) }
@@ -144,7 +144,7 @@ class FirmwareUpdater(private val app: App) {
                     break // the board answered and said no: trying again won't change it
                 } catch (e: Exception) {
                     last = e
-                    Log.i("Manina", "firmware: try $n failed: ${e.message}")
+                    Log.i("NewMediaAgent", "firmware: try $n failed: ${e.message}")
                     delay(3_000)
                 }
             }
@@ -170,7 +170,7 @@ class FirmwareUpdater(private val app: App) {
                 val fw = FirmwareVersion.of(s.fw)
                 if (fw != null && fw >= r.ver) {
                     app.settings.boardFirmware = s.fw
-                    Log.i("Manina", "firmware: updated, board back on ${s.fw}")
+                    Log.i("NewMediaAgent", "firmware: updated, board back on ${s.fw}")
                     _state.update { it.copy(phase = Phase.Done) }
                     return
                 }
@@ -188,7 +188,7 @@ class FirmwareUpdater(private val app: App) {
     private fun status() = BoardStatus.parse(app.board.status.value)
 
     private fun fail(message: String, restarting: Boolean) {
-        Log.i("Manina", "firmware: failed: $message")
+        Log.i("NewMediaAgent", "firmware: failed: $message")
         val kept = if (restarting) "" else " " + app.getString(R.string.fw_kept)
         _state.update { it.copy(phase = Phase.Failed, message = message + kept) }
     }

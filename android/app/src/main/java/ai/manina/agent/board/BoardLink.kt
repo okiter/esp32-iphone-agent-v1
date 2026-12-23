@@ -32,7 +32,7 @@ class BoardError(message: String) : Exception(message)
 @SuppressLint("MissingPermission") // callers check BLUETOOTH_CONNECT first (Permissions.kt)
 class BoardLink(private val context: Context) {
     companion object {
-        private const val TAG = "Manina"
+        private const val TAG = "NewMediaAgent"
         private fun uuid(suffix: String) = UUID.fromString("6e400001-a9e8-4b1b-9c39-6d6f8a3c$suffix")
         val SERVICE: UUID = uuid("0000")
         val CMD: UUID = uuid("0001")

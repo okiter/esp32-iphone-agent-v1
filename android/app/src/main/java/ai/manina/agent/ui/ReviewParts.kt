@@ -40,7 +40,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
@@ -131,7 +130,6 @@ class StepCardActions(
     val correct: () -> Unit,
     val rerun: (() -> Unit)? = null,
     val delete: () -> Unit,
-    val report: () -> Unit,
     val nextUnsure: (() -> Unit)?,
 )
 
@@ -191,7 +189,6 @@ fun StepCard(d: DraftStep, readOnly: Boolean, a: StepCardActions) {
                             MenuItem(stringResource(R.string.ri_rerun_from_here), Icons.Filled.Refresh) { menu = false; rerun() }
                         }
                     }
-                    MenuItem(stringResource(R.string.report), Icons.Filled.Flag) { menu = false; a.report() }
                     if (!readOnly) MenuItem(stringResource(R.string.ri_delete_step), Icons.Filled.Delete, destructive = true) { menu = false; a.delete() }
                 }
             }

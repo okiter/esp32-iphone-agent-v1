@@ -38,7 +38,7 @@ object DebugLog {
     /** A zip in the cache with debug.log and, when given, the board's log and status. */
     fun zip(context: Context, extra: Map<String, String>): File {
         val dir = File(context.cacheDir, "share").apply { mkdirs() }
-        val out = File(dir, "manina-logs.zip")
+        val out = File(dir, "newmedia-logs.zip")
         ZipOutputStream(out.outputStream()).use { z ->
             (mapOf("debug.log" to lines().joinToString("\n")) + extra).forEach { (name, text) ->
                 z.putNextEntry(ZipEntry(name))

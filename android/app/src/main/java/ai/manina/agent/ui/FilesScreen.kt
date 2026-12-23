@@ -5,7 +5,6 @@ package ai.manina.agent.ui
 
 import ai.manina.agent.App
 import ai.manina.agent.R
-import ai.manina.agent.api.Links
 import ai.manina.agent.files.AgentFiles
 import ai.manina.agent.files.FileSandbox
 import ai.manina.agent.files.FileSearch
@@ -151,7 +150,6 @@ fun FilesScreen(vm: AppViewModel, relative: String) {
                 if (hits.isEmpty()) Section { ListRow(first = true) { Text(stringResource(R.string.files_no_matches), style = Type.body, color = p.muted) } }
                 else Section(stringResource(R.string.files_matches, hits.size)) { rows(hits) }
             } else {
-                if (relative == FilesLayout.LOGS) LogsSendSection()
                 if (relative.isNotEmpty() && '/' !in relative) vm.runs.firstOrNull { it.result == relative }?.let { ResultOriginSection(vm, it) }
                 if (atRoot && results.isNotEmpty()) Section(stringResource(R.string.files_results)) {
                     results.forEachIndexed { i, r ->
@@ -222,31 +220,6 @@ private fun ResultOriginSection(vm: AppViewModel, run: ai.manina.agent.data.Save
                 Text(stringResource(R.string.files_from_this_run), style = Type.body, color = p.accent)
                 Text(runTitle(vm, run) + " · " + date, style = Type.footnote, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-        }
-    }
-}
-
-/** At the top of Files › Logs: the logs folder zipped, in the share sheet addressed to support. */
-@Composable
-private fun LogsSendSection() {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var preparing by remember { mutableStateOf(false) }
-    val subject = stringResource(R.string.files_logs_subject)
-    Section(footer = stringResource(R.string.files_logs_footer, Links.SUPPORT_EMAIL)) {
-        ListRow(first = true, onClick = if (preparing) null else ({
-            preparing = true
-            scope.launch {
-                val zip = withContext(Dispatchers.IO) { FolderZip.make(AgentFiles.logsDir, FolderZip.exportsDir(context.cacheDir)) }
-                preparing = false
-                zip?.let { shareFile(context, it, Links.SUPPORT_EMAIL, subject) }
-            }
-        })) {
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                FileIcon(Icons.AutoMirrored.Outlined.Send, p.accent)
-                Text(stringResource(R.string.files_send_logs), style = Type.body, color = p.accent, modifier = Modifier.padding(start = Space.m))
-            }
-            if (preparing) CircularProgressIndicator(Modifier.size(18.dp), color = p.muted, strokeWidth = 2.dp)
         }
     }
 }

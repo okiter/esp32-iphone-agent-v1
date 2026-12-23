@@ -1,18 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Manina AI</string>
-    <string name="tagline">告诉 Manina 要做什么，一块小板子替你在这台手机上点按和打字。</string>
+    <string name="app_name">新媒体获客助手</string>
+    <string name="tagline">告诉新媒体获客助手要做什么，一块小板子替你在这台手机上点按和打字。</string>
 
-    <string name="account">账号</string>
-    <string name="signed_in_as">已登录：%1$s</string>
-    <string name="using_key">正在使用 Manina 密钥</string>
-    <string name="not_signed_in">未登录</string>
-    <string name="sign_in">用 manina.ai 账号登录</string>
     <string name="signing_in">请在浏览器里完成登录…</string>
-    <string name="sign_out">退出登录</string>
-    <string name="paste_key">使用密钥</string>
-    <string name="key_hint">hsk_live_…</string>
-    <string name="key_invalid">这不像 Manina 密钥（应为 hsk_live_… 或 hsk_test_…）。</string>
     <string name="save">保存</string>
     <string name="cancel">取消</string>
 
@@ -25,13 +16,11 @@
     <string name="scanning">正在搜索板子…</string>
     <string name="none_found">没找到板子。它通电了吗？离手机近吗？</string>
 
-    <string name="goal_hint">要 Manina 做什么？例如：打开 WLAN</string>
+    <string name="goal_hint">要新媒体获客助手做什么？例如：打开 WLAN</string>
     <string name="run">运行</string>
     <string name="stop">停止</string>
     <string name="plan">计划</string>
     <string name="steps">步骤</string>
-    <string name="report">报告问题</string>
-    <string name="report_subject">报告问题：Manina 任务 %1$s</string>
     <string name="settings">设置</string>
     <string name="back">返回</string>
 
@@ -40,56 +29,51 @@
     <string name="status_stopped">已停止</string>
     <string name="status_needs">需要你来：%1$s。请在手机上完成这一步，然后重新运行任务。</string>
     <string name="status_max_steps">已执行 %1$d 步仍未完成，已停止。试试更短、更明确的任务。</string>
-    <string name="status_secure">这个画面受应用保护，Manina 看不到。这一步请你自己来。</string>
-    <string name="status_secure_xiaomi">Manina 看不到这个画面。小米、红米和 POCO 手机的「屏幕共享防护」会在共享屏幕时隐藏微信等应用：点状态栏的「防护中」，选「继续共享」，然后重新运行任务。</string>
+    <string name="status_secure">这个画面受应用保护，新媒体获客助手看不到。这一步请你自己来。</string>
+    <string name="status_secure_xiaomi">新媒体获客助手看不到这个画面。小米、红米和 POCO 手机的「屏幕共享防护」会在共享屏幕时隐藏微信等应用：点状态栏的「防护中」，选「继续共享」，然后重新运行任务。</string>
     <string name="status_error">已停止：%1$s</string>
 
     <string name="err_signin">登录已失效。请在设置里重新登录，然后重新运行任务。</string>
     <string name="err_topup">这个账号目前没有可用于任务的额度。</string>
     <string name="err_limit">请求太多了（可能已用完今天的额度）。请稍后再试。</string>
     <string name="err_soon">这个账号还没开通运行任务。</string>
-    <string name="err_input">Manina 拒绝了这次请求。请更新 App；如果一直出现，请点「报告问题」。</string>
-    <string name="err_content">Manina 的内容过滤拒绝了这个画面或任务。请换个任务，或者这一步自己来。</string>
-    <string name="err_unavailable">Manina 暂时不可用（%1$s），没有额外扣费。请过几分钟再试。</string>
+    <string name="err_input">模型服务商拒绝了这次请求。请检查 设置 › 模型 中的配置后重试。</string>
+    <string name="err_content">模型服务商的内容过滤拒绝了这次请求。请更换任务内容，或这一步自己操作。</string>
+    <string name="err_unavailable">模型服务暂时不可用（%1$s）。请稍等几分钟再试。</string>
     <string name="err_offline">没有网络。请联网后重新运行任务。</string>
     <string name="err_no_board">请先在设置里选择你的板子。</string>
-    <string name="need_sign_in">请先在设置里登录或填写 Manina 密钥。</string>
-    <string name="need_goal">请输入要 Manina 做的事。</string>
-    <string name="need_bluetooth">Manina 需要蓝牙权限才能连接板子。</string>
+    <string name="need_sign_in">请先在 设置 › 模型 中配置模型服务商。</string>
+    <string name="need_goal">请输入要新媒体获客助手做的事。</string>
+    <string name="need_bluetooth">新媒体获客助手需要蓝牙权限才能连接板子。</string>
 
     <string name="disclosure_title">开始之前</string>
     <string name="disclosure_1">截取你选择共享的画面（一个应用或整个屏幕），仅在该任务运行期间；</string>
-    <string name="disclosure_2">把这些截图和你的任务发送到 Manina 的 AI 服务（Holomix, Inc.）来决定每一步。截图可能包含消息、姓名、账号信息或屏幕上的任何内容。我们保存它们用于运行和改进服务；保存多久、如何删除见隐私政策；</string>
-    <string name="disclosure_3">通过你的 Manina 板子执行每一步，就像蓝牙鼠标和键盘（不用板子时，则显示每一步由你来做）。</string>
+    <string name="disclosure_2">把这些截图和你的任务发送到你在设置中配置的 AI 模型服务商来决定每一步。截图可能包含消息、姓名、账号信息或屏幕上的任何内容；这些数据的保存时长与删除方式以该服务商的隐私政策为准；</string>
+    <string name="disclosure_3">通过你的小板执行每一步，像蓝牙鼠标和键盘一样（没有小板时，只展示每一步由你来做）。</string>
     <string name="disclosure_4">AI 可能会出错。显示为黑色的受保护画面会让任务停止。你随时可以停止：点「停止」、在通知里停止、锁屏，或关掉板子。</string>
-    <string name="privacy_policy">隐私政策</string>
     <string name="agree">同意并继续</string>
     <string name="not_now">暂不</string>
 
-    <string name="delete_account">删除账号</string>
-    <string name="s_device_id">设备 ID</string>
-    <string name="s_device_id_footer">Manina AI Free 只通过这个 ID 认识这台手机。要删除它保存的运行记录，请在申请里附上这个 ID（长按复制）。</string>
-    <string name="contact_support">联系客服</string>
     <string name="environment">环境（仅调试版）</string>
     <string name="version">版本 %1$s</string>
     <string name="credit">基于 Henry Yuan 的 ESP32 iPhone Agent（MIT）。</string>
 
     <string name="notif_channel">正在运行的任务</string>
-    <string name="notif_running">Manina 正在运行任务</string>
-    <string name="notif_done">Manina 完成了任务</string>
+    <string name="notif_running">新媒体获客助手正在运行任务</string>
+    <string name="notif_done">新媒体获客助手完成了任务</string>
     <string name="notif_stopped">任务已停止</string>
-    <string name="notif_needs">Manina 需要你</string>
+    <string name="notif_needs">新媒体获客助手需要你</string>
     <string name="pair_board">配对板子</string>
     <string name="pair_bonding">正在配对…请在安卓的提示里点「配对」。没看到提示？下拉通知栏，点「配对请求」，再点「配对」。</string>
     <string name="pair_connecting">正在连接板子…</string>
     <string name="pair_ok">已配对，板子已作为这台手机的指针和键盘连接。</string>
     <string name="pair_hid_off">已配对，但 Android 还没有把板子连接为指针和键盘。请把板子关掉再打开后重试；如果还是不行，在手机的蓝牙列表里删除板子，再回到这里重新配对。</string>
     <string name="pair_declined">配对没有完成。板子只在开机后 3 分钟内接受新手机：把板子关掉再打开（手机蓝牙也关掉再打开），然后点「配对板子」，在安卓的提示里点「配对」。</string>
-    <string name="miui_popups_off">让 Manina 直接打开应用：点这里，打开「后台弹出界面」。不开的话，它要在桌面上找应用图标（更慢）。</string>
+    <string name="miui_popups_off">让新媒体获客助手直接打开应用：点这里，打开「后台弹出界面」。不开的话，它要在桌面上找应用图标（更慢）。</string>
     <string name="pair_failed">连不上板子。它通电了吗？离手机近吗？</string>
     <string name="found_devices">附近的板子</string>
     <string name="pointer">指针</string>
-    <string name="pointer_abs">触控：点按会准确落在 Manina 指定的位置。</string>
+    <string name="pointer_abs">触控：点按会准确落在新媒体获客助手指定的位置。</string>
     <string name="pointer_mouse">鼠标：这台手机把板子当作鼠标。请校准一次（改了指针速度后再校准）。</string>
     <string name="calibrate">校准指针</string>
     <string name="calibrate_help">请不要碰屏幕。板子会移动指针并在这里点两下。</string>
@@ -97,7 +81,7 @@
     <string name="calibration_failed">校准失败：没有收到点击。请确认板子已配对，然后重试。</string>
     <string name="need_calibration">请先校准指针（设置 › 板子）。</string>
     <string name="try_without_board">不用板子试试</string>
-    <string name="no_board_hint">还没有板子？可以先不用：Manina 显示每一步，由你自己来点。</string>
+    <string name="no_board_hint">还没有板子？可以先不用：新媒体获客助手显示每一步，由你自己来点。</string>
     <string name="get_board">了解板子</string>
     <string name="guide_title">下一步</string>
     <string name="guide_help">请在手机上完成这一步，然后点「下一步」（这里或通知里都可以）。</string>
@@ -115,19 +99,11 @@
     <string name="status_board">已停止：板子断开了。请确认它已打开并在手机旁边，然后重新运行任务。</string>
     <string name="status_capture">已停止：屏幕共享结束了（手机锁屏了，或共享被停止）。</string>
     <string name="task_consent_title">开始这个任务？</string>
-    <string name="task_consent">任务运行期间，你共享的画面截图会发送到 Manina 的 AI 服务，你的板子会替你点按和输入。接下来 Android 会让你选择要共享什么。</string>
-    <string name="task_consent_guide">任务运行期间，你共享的画面截图会发送到 Manina 的 AI 服务。Manina 只显示步骤，由你来点。接下来 Android 会让你选择要共享什么。</string>
+    <string name="task_consent">任务运行期间，你共享画面的截图会发送到你在设置中配置的 AI 模型服务商，你的小板也会点按和输入。Android 接下来会让你选择要共享的画面。</string>
+    <string name="task_consent_guide">任务运行期间，你共享画面的截图会发送到你在设置中配置的 AI 模型服务商；你点击每一步即可。Android 接下来会让你选择要共享的画面。</string>
     <string name="start">开始</string>
-    <string name="report_offensive">冒犯或有害</string>
-    <string name="report_wrong">操作错误或不安全</string>
-    <string name="report_typed">输入了我没要求的内容</string>
-    <string name="report_other">其他</string>
-    <string name="report_comment">补充说明（可选）</string>
-    <string name="report_include_shot">附上这一步的截图</string>
     <string name="send">发送</string>
-    <string name="report_thanks">谢谢，我们收到了你的问题报告</string>
-    <string name="report_id">报告编号：%1$s</string>
-    <string name="disclosure_intro">运行任务时，Manina AI 会：</string>
+    <string name="disclosure_intro">运行任务时，新媒体获客助手会：</string>
     <!-- Run control (steer, pause, help) -->
     <string name="notif_paused">已暂停</string>
     <string name="resume">继续</string>
@@ -180,9 +156,6 @@
     <string name="files_saved_msg">文件保存在这台手机上。</string>
     <string name="files_cant_save">无法保存</string>
     <string name="files_image_missing">图片不在这台手机上</string>
-    <string name="files_send_logs">发给开发者</string>
-    <string name="files_logs_footer">把这个文件夹打包成 .zip 分享，收件人为 %1$s。日志里可能提到你的任务；发送前你能看到内容。</string>
-    <string name="files_logs_subject">Manina AI 日志</string>
     <string name="memory_title">记忆</string>
     <string name="memory_empty">还没有。在任务里对 agent 说“记住……”，或在这里添加一条。完成的任务学到的经验也会显示在这里。</string>
     <string name="memory_export">导出 MEMORY.md</string>
@@ -200,8 +173,8 @@
     <string name="memory_app">App</string>
 
     <!-- Settings -->
-    <string name="s_language_footer">Manina AI 跟随手机的语言。只想改这个 App 的语言，打开 设置 › 应用 › Manina AI › 语言。</string>
-    <string name="s_language_footer_old">Manina AI 跟随手机的语言。</string>
+    <string name="s_language_footer">新媒体获客助手跟随手机的语言。只想改这个 App 的语言，打开 设置 › 应用 › 新媒体获客助手 › 语言。</string>
+    <string name="s_language_footer_old">新媒体获客助手跟随手机的语言。</string>
     <string name="s_not_set_up">未设置</string>
     <string name="s_diagnostics">诊断</string>
     <string name="s_run_setup_again">重新运行设置向导</string>
@@ -259,25 +232,20 @@
     <string name="s_ai_footer">截图和你的任务只发给你允许的 AI 服务（开启 Jev 时也发给 Jev），且只在运行、测试和保存意图时发送。</string>
     <string name="s_allowed">已允许</string>
     <string name="s_withdraw">撤回</string>
+    <string name="s_withdraw_disclosure">撤回披露同意</string>
     <string name="s_no_ai">尚未允许任何 AI 服务。运行前会先询问。</string>
     <string name="s_your_data">你的数据</string>
-    <string name="s_your_data_footer">这台手机上的运行记录从不上传。运行过程中发送的内容只发给你允许的 AI 服务（开启 Jev 时也发给 Jev）；Manina AI Free 会保留每次运行的记录。导出的内容会脱敏：去掉密钥和 IP 地址，隐藏输入的文字，每张截图的顶部涂黑。</string>
+    <string name="s_your_data_footer">这台手机上的运行记录从不上传。运行过程中发送的内容只发给你允许的 AI 服务（开启 Jev 时也发给 Jev）。导出的内容会脱敏：去掉密钥和 IP 地址，隐藏输入的文字，每张截图的顶部涂黑。</string>
     <string name="s_kept">保存在这台手机上</string>
     <string name="s_kept_list">每一步的截图、操作、模型回复、计划</string>
     <string name="s_never">从不收集</string>
-    <string name="s_never_list">Manina 密钥、API 密钥、Base URL、通讯录、位置</string>
+    <string name="s_never_list">API 密钥、Base URL、通讯录、位置</string>
     <string name="s_keep_run_data">保留运行数据以便分享</string>
     <string name="s_board_firmware">小板固件 %1$s</string>
-    <string name="s_community">社区</string>
-    <string name="s_github">在 GitHub 上查看源码</string>
-    <string name="s_author_x">作者 X</string>
-    <string name="s_website">官网</string>
     <string name="s_acknowledgements">致谢</string>
     <string name="s_disclaimer">免责声明</string>
-    <string name="s_about_footer">开源。除了任务运行时发给 Manina AI 服务的请求，没有数据离开这台手机。</string>
-    <string name="s_report_bug">报告问题</string>
+    <string name="s_about_footer">除了任务运行时发给你在设置中配置的 AI 模型服务商的请求，没有数据离开这台手机。</string>
     <string name="s_logs">日志</string>
-    <string name="s_bug_footer">打开一个已填好版本信息的 GitHub issue。请附上 日志 › 导出全部日志 生成的 zip：里面有 App 的调试日志，连着小板时还有小板的日志。</string>
     <string name="s_ack_app">本 App 和小板固件。Copyright (c) 2026 Henry Yuan。</string>
     <string name="s_ack_uxplay">小板的 AirPlay 接收端移植自 UxPlay。</string>
     <string name="s_ack_esp">乐鑫的小板固件框架。</string>
@@ -285,13 +253,13 @@
     <string name="s_ack_tinyusb">小板的 USB 鼠标和键盘。</string>
     <string name="s_ack_androidx">App 的界面和 Android 库。</string>
     <string name="s_ack_kotlin">App 的编程语言及其并发库。</string>
-    <string name="s_disclaimer_text">Manina AI 是实验性软件，会自行操作这台手机。它可能点错、发送消息、更改设置、购买东西或删除数据。运行时请看着它，发现不对就停止。你的屏幕截图会发送给 Manina 的 AI 服务。使用风险由你自行承担；作者不对任何损失或损害负责。</string>
+    <string name="s_disclaimer_text">新媒体获客助手是实验性软件，会自行操作这台手机。它可能点错、发送消息、更改设置、购买东西或删除数据。运行时请看着它，发现不对就停止。你的屏幕截图会发送到你在设置中配置的 AI 模型服务商。使用风险由你自行承担；作者不对任何损失或损害负责。</string>
     <string name="s_export_all">导出全部日志</string>
     <string name="s_logs_footer">一个 zip，包含 App 的调试日志（已去掉密钥、令牌和输入的文字），连着小板时还有小板的日志和状态。</string>
     <string name="s_nothing_logged">暂无日志。</string>
     <string name="confirm_title">要点“%1$s”吗？</string>
-    <string name="confirm_money">这一步会付款或下单，Manina 等你确认。</string>
-    <string name="confirm_irreversible">这一步会删除内容或无法撤销，Manina 等你确认。</string>
+    <string name="confirm_money">这一步会付款或下单，新媒体获客助手等你确认。</string>
+    <string name="confirm_irreversible">这一步会删除内容或无法撤销，新媒体获客助手等你确认。</string>
     <string name="confirm_allow">允许</string>
     <string name="recover_title">板子断开了，正在重新连接…</string>
     <string name="recover_detail">让板子保持通电、靠近手机。连上后我从这一步接着做。</string>
@@ -357,7 +325,7 @@
     <string name="ri_no_new_intents">没有新意图，%1$d 个已存在。</string>
     <string name="ri_imported_skipped">已导入 %1$d 个意图，跳过 %2$d 个已有的。</string>
     <string name="ri_file_too_large">文件太大。</string>
-    <string name="ri_not_intent_file">这不是 Manina 的意图文件。</string>
+    <string name="ri_not_intent_file">这不是新媒体获客助手的意图文件。</string>
     <string name="ri_needs_newer">这个意图文件需要更新版本的 App。</string>
     <string name="ri_no_intents_in_file">这个文件里没有意图。</string>
     <string name="ri_add_to_intents">添加到我的意图</string>
@@ -370,7 +338,7 @@
     <!-- System entry points -->
     <string name="entry_new_task">新任务</string>
     <string name="entry_run_last">运行上次的意图</string>
-    <string name="entry_stop">停止 Manina</string>
+    <string name="entry_stop">停止新媒体获客助手</string>
     <string name="entry_ready">就绪</string>
     <string name="entry_running_step">运行中 · 第 %1$d 步</string>
     <string name="entry_needs_setup">需要设置</string>
@@ -385,13 +353,12 @@
     <string name="entry_intents">意图</string>
     <string name="entry_add">添加</string>
     <string name="entry_added">已补充，Agent 下一步就会看到。</string>
-    <string name="entry_key_title">使用这个 Manina AI key？</string>
-    <string name="entry_key_msg">manina.ai 把这个 key 发给了 App。只有刚从你自己的 Manina AI 套餐里复制的才使用。</string>
-    <string name="entry_key_use">使用这个 Key</string>
     <!-- Model providers -->
     <string name="m_model">模型</string>
     <string name="m_provider_section">模型服务商</string>
     <string name="m_provider">服务商</string>
+    <string name="m_provider_unset">未选择</string>
+    <string name="m_provider_unset_hint">请在下方选择模型服务商并填写 API 密钥后开始使用。</string>
     <string name="m_get_key">获取 API 密钥</string>
     <string name="m_test">测试连接</string>
     <string name="m_advanced">高级</string>
@@ -441,8 +408,6 @@
     <string name="m_model_reply">模型回复：</string>
     <string name="m_seconds">%1$.2f 秒</string>
     <string name="m_others">其他</string>
-    <string name="m_manina_subtitle">你的 manina.ai 账号 · 无需 API 密钥</string>
-    <string name="m_manina_footer">Manina AI Free 用 Manina 的规划模型制定步骤，用 Manina 自己的模型执行，Play 商店版在大多数手机上无需账号，其他情况需要 manina.ai 账号（或 Manina 密钥）。改用你自己的服务商时，截图会发给该服务商，不需要 Manina 账号。</string>
     <string name="continue_run">继续</string>
     <string name="continue_title">继续这次任务</string>
     <string name="continue_msg">写下接下来要做的，或留空接着做同一个任务。</string>
@@ -498,11 +463,11 @@
     <string name="opt_after">优化后</string>
     <string name="opt_learning">正在从 %1$d 处修正中学习…</string>
     <string name="opt_reading">我在看这些步骤和你的修正，写一个更清楚的意图。</string>
-    <string name="opt_no_model">让 AI 优化需要通用模型。Manina AI Free 没有可用于此的模型：请在“设置 › 模型”里添加你自己的服务商。</string>
+    <string name="opt_no_model">使用 AI 优化需要你自己的通用模型：请在 设置 › 模型 中添加自己的服务商。</string>
     <string name="opt_no_prompt">模型没有给出改进的指令。</string>
     <string name="opt_open_model">打开模型设置</string>
     <string name="help_app_limit_title">App 提示操作太频繁</string>
-    <string name="help_app_limit">App 显示「%1$s」：它限制了操作的速度或次数。Manina 先停在这里，以免账号被限制。请等一会儿再点继续，或者停止。</string>
+    <string name="help_app_limit">App 显示「%1$s」：它限制了操作的速度或次数。新媒体获客助手先停在这里，以免账号被限制。请等一会儿再点继续，或者停止。</string>
     <string name="err_rate_day">AI 服务今天的额度已用完。请明天再试，或换一个模型。</string>
     <string name="err_rate_minute">AI 服务正在限制请求频率。请等一分钟再试。</string>
     <string name="err_rate_day_openrouter">今天的 OpenRouter 免费模型请求已用完（每天 50 次，充值 10 美元后每天 1000 次）。请明天再试，或选择付费模型。</string>
@@ -514,7 +479,7 @@
     <string name="health_battery_low" formatted="false">电量低于 30%，且手机没有在充电。</string>
     <string name="health_battery_wait" formatted="false">电量低于 10%，且手机没有在充电。请接上电源，任务正在等待。</string>
     <string name="health_battery_stayed" formatted="false">电量一直低于 10%，且手机没有在充电</string>
-    <string name="health_saver">省电模式已开启，手机可能会让 Manina 变慢，或在后台停止它。长时间运行请先关闭省电模式。</string>
+    <string name="health_saver">省电模式已开启，手机可能会让新媒体获客助手变慢，或在后台停止它。长时间运行请先关闭省电模式。</string>
     <string name="health_hot">手机温度很高，可能会变慢。请让它降降温：拔掉充电器，或避开阳光直射。</string>
     <string name="health_storage">存储空间快满了（剩余 %1$s）。这次运行的截图和结果可能保存不了，请清理一些空间。</string>
     <string name="rec_record">录制</string>
@@ -559,7 +524,6 @@
     <string name="tools_footer">动手前，智能体可以先查一下任务里提到的东西，比如商品、品牌或地点，免得名字拼错或商品根本不存在时一直翻找。工具在使用你自己的模型时生效。</string>
     <string name="tools_import">导入工具…</string>
     <string name="tools_export">导出工具…</string>
-    <string name="tools_how">如何制作工具</string>
     <string name="tools_cant_import">无法导入</string>
     <string name="tools_not_file">不是工具文件。</string>
     <string name="tools_bad_id">工具的 id 必须是 2–24 个小写字母、数字或 _，且不能与内置工具相同。</string>
@@ -576,7 +540,7 @@
     <string name="jev_needs_key">需要 TypeSafe 密钥</string>
     <string name="jev_runs_on">运行于</string>
     <string name="jev_typesafe">TypeSafe，你的密钥</string>
-    <string name="jev_footer">每一步从这台手机直接发给 TypeSafe，使用你的密钥；Manina AI 不会收到任何内容。密钥加密保存在这台手机上。</string>
+    <string name="jev_footer">步骤会直接用你的密钥从这台手机发到 TypeSafe；本 App 不会收到这些步骤。密钥只保存在这台手机上，并已加密。</string>
     <string name="jev_threshold">所需把握</string>
     <string name="jev_threshold_footer">只有把握至少这么大时 Jev 才会执行这一步，否则交给大语言模型决定。越低越快，越高越谨慎。</string>
     <string name="jev_suggested">建议：%1$s–%2$s</string>
@@ -678,9 +642,9 @@
     <string name="board_no_answer">板子没有回应（%1$s）。</string>
     <string name="why_home">回到主屏幕</string>
     <string name="why_wait">等手机反应</string>
-    <string name="why_unsure">Manina 不确定这一步怎么做</string>
-    <string name="why_offscreen">Manina 要点的东西不在屏幕上</string>
-    <string name="why_lost">Manina 在这个画面迷路了</string>
+    <string name="why_unsure">新媒体获客助手不确定这一步怎么做</string>
+    <string name="why_offscreen">新媒体获客助手要点的东西不在屏幕上</string>
+    <string name="why_lost">新媒体获客助手在这个画面迷路了</string>
     <string name="why_type">输入文字（%1$s）</string>
     <string name="why_open">打开应用（%1$s）</string>
 </resources>

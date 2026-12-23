@@ -33,7 +33,7 @@ object ExtraRoots {
             val ssl = SSLContext.getInstance("TLS").apply { init(null, tmf.trustManagers, null) }
             HttpsURLConnection.setDefaultSSLSocketFactory(ssl.socketFactory)
         } catch (e: Exception) {
-            Log.w("Manina", "extra roots not installed", e) // the system store still works for most hosts
+            Log.w("NewMediaAgent", "extra roots not installed", e) // the system store still works for most hosts
         }
     }
 }

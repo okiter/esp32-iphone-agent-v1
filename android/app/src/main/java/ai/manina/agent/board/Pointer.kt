@@ -175,10 +175,10 @@ class MousePointer(
                 // simply be invisible now (e.g. over a coloured button). Better to click near the target than to
                 // reset to the open loop whose error there can open the wrong control (OPPO album grid, 2026-12-21).
                 if (last != null && Math.abs(x - last.x) <= NEAR_PX * arrowScale && Math.abs(y - last.y) <= NEAR_PX * arrowScale) {
-                    Log.i("Manina", "mouse: arrow hidden near ${x.roundToInt()},${y.roundToInt()}; using last tracked tip ${last.x},${last.y}")
+                    Log.i("NewMediaAgent", "mouse: arrow hidden near ${x.roundToInt()},${y.roundToInt()}; using last tracked tip ${last.x},${last.y}")
                     return true
                 }
-                Log.i("Manina", "mouse: arrow not found near ${x.roundToInt()},${y.roundToInt()}; resetting open loop")
+                Log.i("NewMediaAgent", "mouse: arrow not found near ${x.roundToInt()},${y.roundToInt()}; resetting open loop")
                 resetOpenLoop(x, y)
                 return false
             }
@@ -200,7 +200,7 @@ class MousePointer(
                 // A frame that still did not show the arrow moving after a correction (stale capture, or a static
                 // graphic mistaken for the pointer) must not send the next corrections: go back to the calibrated target.
                 if (Math.abs(dx) <= 2 && Math.abs(dy) <= 2 && owedMove) {
-                    Log.i("Manina", "mouse: arrow did not follow move; resetting open loop")
+                    Log.i("NewMediaAgent", "mouse: arrow did not follow move; resetting open loop")
                     resetOpenLoop(x, y)
                     return false
                 }
@@ -210,7 +210,7 @@ class MousePointer(
                 val wrongX = Math.abs(lastUx) >= 4 && Math.abs(dx) > 3 && (dx > 0) != (lastUx > 0)
                 val wrongY = Math.abs(lastUy) >= 4 && Math.abs(dy) > 3 && (dy > 0) != (lastUy > 0)
                 if (wrongX || wrongY) {
-                    Log.i("Manina", "mouse: arrow moved opposite to command; resetting open loop")
+                    Log.i("NewMediaAgent", "mouse: arrow moved opposite to command; resetting open loop")
                     resetOpenLoop(x, y)
                     return false
                 }
@@ -219,7 +219,7 @@ class MousePointer(
             }
             val ex = x - tip.x
             val ey = y - tip.y
-            Log.i("Manina", "mouse: aim ${x.roundToInt()},${y.roundToInt()} arrow ${tip.x},${tip.y}")
+            Log.i("NewMediaAgent", "mouse: aim ${x.roundToInt()},${y.roundToInt()} arrow ${tip.x},${tip.y}")
             if (Math.abs(ex) <= CLOSE_PX * arrowScale && Math.abs(ey) <= CLOSE_PX * arrowScale) return true
             val ux = (ex / gainX).roundToInt()
             val uy = (ey / gainY).roundToInt()

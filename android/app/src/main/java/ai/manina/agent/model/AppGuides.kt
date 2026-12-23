@@ -58,10 +58,10 @@ class AppGuides(private val auth: Auth, private val trial: Trial) {
                 headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
                 conn.setRequestProperty("User-Agent", "manina-android/${BuildConfig.VERSION_NAME}")
                 val code = conn.responseCode
-                if (code != 200) { android.util.Log.i("Manina", "guides: HTTP $code for $path"); null }
+                if (code != 200) { android.util.Log.i("NewMediaAgent", "guides: HTTP $code for $path"); null }
                 else conn.inputStream.bufferedReader().use { it.readText() }
             } catch (e: java.io.IOException) {
-                android.util.Log.i("Manina", "guides: ${e.message}"); null
+                android.util.Log.i("NewMediaAgent", "guides: ${e.message}"); null
             } finally {
                 conn.disconnect()
             }

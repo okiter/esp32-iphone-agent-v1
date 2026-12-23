@@ -217,7 +217,7 @@ class Trial(private val store: SecureStore, attestor: Attestor?, private val sco
     private fun unavailable() = ApiError(0, TrialWire.KIND, TrialWire.UNAVAILABLE)
 
     companion object {
-        private const val TAG = "Manina"
+        private const val TAG = "NewMediaAgent"
         private const val LEFTOVER = "trial_held_lease"
     }
 }

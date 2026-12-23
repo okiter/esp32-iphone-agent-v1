@@ -1,5 +1,4 @@
-// Dialogs opened from outside the app: the quick task sheet (tiles, widget, shortcut, manina://quick) and the
-// confirmation for a key handed over by manina.ai (manina://key).
+// Dialogs opened from outside the app: the quick task sheet (tiles, widget, shortcut, manina://quick).
 package ai.manina.agent.ui
 
 import ai.manina.agent.R
@@ -54,13 +53,3 @@ fun QuickAskDialog(
         },
     )
 }
-
-/** iOS HandsyKeySheet: a key from a manina.ai link is used only after the person says so. */
-@Composable
-fun KeyOfferDialog(key: String, onUse: () -> Unit, onCancel: () -> Unit) =
-    Alert(stringResource(R.string.entry_key_title), onCancel, stringResource(R.string.entry_key_use), onUse, text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.entry_key_msg), style = Type.subheadline)
-            Text("hsk_…" + key.takeLast(4), style = Type.footnote, color = p.muted)
-        }
-    })

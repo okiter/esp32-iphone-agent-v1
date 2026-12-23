@@ -251,7 +251,7 @@ class RunLoop(
             }
         } catch (e: CancellationException) {
             end("stopped", "stopped")
-            runCatching { recorder?.close() }.onFailure { android.util.Log.w("Manina", "recorder close failed", it) }
+            runCatching { recorder?.close() }.onFailure { android.util.Log.w("NewMediaAgent", "recorder close failed", it) }
             throw e
         } catch (e: SecureScreen) {
             end("secure", "this screen is protected: Manina doesn't capture it")
@@ -261,9 +261,9 @@ class RunLoop(
             end("error", e.message ?: e.toString())
         }
         // Keep cleanup steps independent: a recorder failure must never skip lesson/coordinate learning on a done run.
-        runCatching { recorder?.close() }.onFailure { android.util.Log.w("Manina", "recorder close failed", it) }
-        runCatching { notes?.keepLessons(state.status == "done") }.onFailure { android.util.Log.w("Manina", "keepLessons failed", it) }
-        runCatching { listTracker?.onRunFinished(state.status == "done") }.onFailure { android.util.Log.w("Manina", "onRunFinished failed", it) }
+        runCatching { recorder?.close() }.onFailure { android.util.Log.w("NewMediaAgent", "recorder close failed", it) }
+        runCatching { notes?.keepLessons(state.status == "done") }.onFailure { android.util.Log.w("NewMediaAgent", "keepLessons failed", it) }
+        runCatching { listTracker?.onRunFinished(state.status == "done") }.onFailure { android.util.Log.w("NewMediaAgent", "onRunFinished failed", it) }
         return state
     }
 
@@ -362,7 +362,7 @@ class RunLoop(
         return try {
             clock.model { brain.plan(listOf(goalText(), memory, context).filter { it.isNotEmpty() }.joinToString("\n\n"), s.base64, state.id, ask) }
         } catch (e: ApiError) {
-            android.util.Log.w("Manina", "planner ${ask.kind}: ${e.status} ${e.kind} ${e.code} ${e.detail.take(200)}") // else an empty plan says nothing
+            android.util.Log.w("NewMediaAgent", "planner ${ask.kind}: ${e.status} ${e.kind} ${e.code} ${e.detail.take(200)}") // else an empty plan says nothing
             // Out for today, or no balance for the planner: carry on with what we have, ask no more this run.
             if (e.kind == "limit" || e.kind == "topup" || e.kind == "rate_day") auto = false
             if (e.kind == "signin" || e.kind == "content" || e.kind == ai.manina.agent.trial.TrialWire.KIND) throw e // free line: final
@@ -1050,17 +1050,17 @@ class RunLoop(
                 val picked = ListVisitTracker.pickFilterChipSpot(chip.dim, chip.label, found.spots, lines)
                 if (picked != null) {
                     android.util.Log.i(
-                        "Manina",
+                        "NewMediaAgent",
                         "filter chip \"${chip.label}\" read in ${found.spots.size} places; picked " +
                             "(${picked.x.toInt()},${picked.y.toInt()}) by ${chip.dim} option order",
                     )
                 } else {
-                    android.util.Log.w("Manina", "ocr place \"${chip.label}\" missed: ${TapText.miss(chip.label, found)} (${lines.size} lines)")
+                    android.util.Log.w("NewMediaAgent", "ocr place \"${chip.label}\" missed: ${TapText.miss(chip.label, found)} (${lines.size} lines)")
                 }
                 picked?.let { it.x to it.y }
             }
             TapText.Found.None -> {
-                android.util.Log.w("Manina", "ocr place \"${chip.label}\" missed: ${TapText.miss(chip.label, found)} (${lines.size} lines)")
+                android.util.Log.w("NewMediaAgent", "ocr place \"${chip.label}\" missed: ${TapText.miss(chip.label, found)} (${lines.size} lines)")
                 null
             }
         }

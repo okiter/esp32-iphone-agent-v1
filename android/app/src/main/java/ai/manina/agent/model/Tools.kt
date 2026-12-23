@@ -213,7 +213,7 @@ object ToolRunner {
             r.headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
             if (r.body != null) { conn.doOutput = true; conn.outputStream.use { it.write(r.body.toByteArray(Charsets.UTF_8)) } }
             val code = conn.responseCode
-            android.util.Log.i("Manina", "tool ${tool.id}: HTTP $code")
+            android.util.Log.i("NewMediaAgent", "tool ${tool.id}: HTTP $code")
             if (code !in 200..299) return@withContext "tool ${tool.id} failed (HTTP $code); go on without it"
             text(conn.inputStream.bufferedReader().use { it.readText() }).ifEmpty { "tool ${tool.id}: nothing found" }
         } catch (e: java.io.IOException) {

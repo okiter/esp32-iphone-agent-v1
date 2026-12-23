@@ -5,14 +5,10 @@ package ai.manina.agent.ui
 import ai.manina.agent.App
 import ai.manina.agent.BuildConfig
 import ai.manina.agent.R
-import ai.manina.agent.api.Links
 import ai.manina.agent.service.DebugLog
-import android.net.Uri
-import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,21 +17,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Notes
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.AlternateEmail
-import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Archive
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.GppMaybe
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.filled.IosShare
@@ -50,7 +36,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -62,12 +47,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private const val AUTHOR = "https://x.com/iamhenryyuan"
-private const val WEBSITE = "https://manina.ai/?from=app"
 private val version = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
 
 @Composable
-fun PrivacyScreen(vm: AppViewModel, a: SettingsActions) {
+fun PrivacyScreen(vm: AppViewModel) {
     val app = LocalContext.current.applicationContext as App
     val settings = app.settings
     val consent = remember { ai.manina.agent.model.AIConsent.of(app.store) }
@@ -77,8 +60,7 @@ fun PrivacyScreen(vm: AppViewModel, a: SettingsActions) {
     SubPage(stringResource(R.string.privacy), vm::pop) {
         Section(stringResource(R.string.s_ai_service), footer = stringResource(R.string.s_ai_footer)) {
             if (vm.disclosureAccepted) {
-                ValueRow(stringResource(R.string.s_allowed), Uri.parse(vm.env.api).host ?: vm.env.api, first = true)
-                ActionRow(stringResource(R.string.s_withdraw), destructive = true, onClick = vm::withdrawDisclosure)
+                ActionRow(stringResource(R.string.s_withdraw_disclosure), first = true, destructive = true, onClick = vm::withdrawDisclosure)
             }
             ownHost?.let { host -> // your own provider (Settings › Model)
                 ValueRow(stringResource(R.string.s_allowed), host, first = !vm.disclosureAccepted)
@@ -98,16 +80,6 @@ fun PrivacyScreen(vm: AppViewModel, a: SettingsActions) {
         }
         Section { ToggleRow(stringResource(R.string.s_keep_run_data), null, p.accent, keep, { keep = it; settings.keepRunData = it }, first = true) }
         if (keep) ExportRunData(vm) // iOS: Export run data needs the switch on
-        Section {
-            LinkRow(stringResource(R.string.privacy_policy), Icons.Filled.PanTool, SettingsColors.Indigo, first = true) { a.openUrl(Links.PRIVACY) }
-            LinkRow(stringResource(R.string.delete_account), Icons.Filled.Delete, SettingsColors.Red) { a.openUrl(Links.DELETE_ACCOUNT) }
-        }
-        // Manina AI Free has no account: this id is how a deletion request finds its records
-        app.trial.deviceId?.let { id ->
-            Section(footer = stringResource(R.string.s_device_id_footer)) {
-                androidx.compose.foundation.text.selection.SelectionContainer { ValueRow(stringResource(R.string.s_device_id), id, first = true, mono = true) }
-            }
-        }
     }
 }
 
@@ -120,7 +92,7 @@ private fun DataEntry(title: String, items: String, first: Boolean = false) = Li
 }
 
 @Composable
-fun AboutScreen(vm: AppViewModel, a: SettingsActions) {
+fun AboutScreen(vm: AppViewModel) {
     val app = LocalContext.current.applicationContext as App
     val firmware = app.settings.boardFirmware.takeIf { vm.boardAddress != null }
     SubPage(stringResource(R.string.about), vm::pop) {
@@ -131,52 +103,23 @@ fun AboutScreen(vm: AppViewModel, a: SettingsActions) {
             Text(stringResource(R.string.version, version), style = Type.subheadline, color = p.muted)
             if (firmware != null) Text(stringResource(R.string.s_board_firmware, firmware), style = Type.subheadline, color = p.muted)
         }
-        Section(stringResource(R.string.s_community)) {
-            CommunityRow(stringResource(R.string.s_github), Icons.Filled.Code, null, first = true) { a.openUrl(Links.PROJECT) }
-            CommunityRow(stringResource(R.string.s_author_x), Icons.Filled.AlternateEmail, "@iamhenryyuan") { a.openUrl(AUTHOR) }
-        }
         Section(footer = stringResource(R.string.s_about_footer)) {
-            LinkRow(stringResource(R.string.s_website), Icons.Filled.Language, SettingsColors.Blue, first = true) { a.openUrl(WEBSITE) }
-            LinkRow(stringResource(R.string.get_board), Icons.Filled.Memory, SettingsColors.Orange) { a.openUrl(Links.HARDWARE) }
-            LinkRow(stringResource(R.string.privacy_policy), Icons.Filled.PanTool, SettingsColors.Indigo) { a.openUrl(Links.PRIVACY) }
-            SettingsRow(stringResource(R.string.s_acknowledgements), Icons.Filled.Favorite, SettingsColors.Pink,
+            SettingsRow(stringResource(R.string.s_acknowledgements), Icons.Filled.Favorite, SettingsColors.Pink, first = true,
                 onClick = { vm.push(Route.Settings(SettingsPage.Acknowledgements)) })
             SettingsRow(stringResource(R.string.s_disclaimer), Icons.Filled.GppMaybe, SettingsColors.Orange,
                 onClick = { vm.push(Route.Settings(SettingsPage.Disclaimer)) })
         }
-        Section(footer = stringResource(R.string.s_bug_footer)) {
-            LinkRow(stringResource(R.string.s_report_bug), Icons.Filled.BugReport, SettingsColors.Red, first = true) { a.openUrl(bugReport(firmware)) }
-            LinkRow(stringResource(R.string.contact_support), Icons.Filled.Email, SettingsColors.Green, onClick = a.email)
-            SettingsRow(stringResource(R.string.s_logs), Icons.AutoMirrored.Filled.Notes, SettingsColors.Gray,
+        Section {
+            SettingsRow(stringResource(R.string.s_logs), Icons.AutoMirrored.Filled.Notes, SettingsColors.Gray, first = true,
                 onClick = { vm.push(Route.Settings(SettingsPage.Logs)) })
         }
     }
 }
 
-/** A new GitHub issue, prefilled with what we always ask for (iOS AboutView.bugReport). */
-private fun bugReport(firmware: String?): String {
-    val body = "**What happened**\n\n\n**What you expected**\n\n\n**Steps**\n1.\n\n" +
-        "Manina AI Android $version · board ${firmware ?: "not connected"} · Android ${Build.VERSION.RELEASE} · ${Build.MANUFACTURER} ${Build.MODEL}\n" +
-        "(Attach the zip from Settings › About › Logs › Export all logs.)"
-    return "${Links.PROJECT}/issues/new?labels=bug&body=${Uri.encode(body)}"
-}
-
-/** A link with a brand-like mark on a neutral tile (iOS CommunityRow). */
-@Composable
-private fun CommunityRow(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, detail: String?, first: Boolean = false, onClick: () -> Unit) =
-    ListRow(onClick, first) {
-        Box(Modifier.size(29.dp).clip(RoundedCornerShape(7.dp)).background(p.fill), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = p.ink, modifier = Modifier.size(20.dp))
-        }
-        Text(title, style = Type.body, color = p.ink, modifier = Modifier.weight(1f))
-        if (detail != null) Text(detail, style = Type.body, color = p.muted)
-        Icon(Icons.AutoMirrored.Filled.OpenInNew, null, tint = p.tertiary, modifier = Modifier.size(16.dp))
-    }
-
 @Composable
 fun AcknowledgementsScreen(vm: AppViewModel) {
     val items = listOf(
-        Triple("Manina AI", "MIT", stringResource(R.string.s_ack_app)),
+        Triple("ESP32 iPhone Agent", "MIT", stringResource(R.string.s_ack_app)),
         Triple("UxPlay", "GPL-3.0", stringResource(R.string.s_ack_uxplay)),
         Triple("Arduino-ESP32 / ESP-IDF", "LGPL-2.1 / Apache-2.0", stringResource(R.string.s_ack_esp)),
         Triple("NimBLE", "Apache-2.0", stringResource(R.string.s_ack_nimble)),

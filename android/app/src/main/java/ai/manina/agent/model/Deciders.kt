@@ -198,7 +198,7 @@ class JevBrain(
             if (breaker) jevBreaker.release(); throw e
         } catch (e: Exception) {
             if (breaker) jevBreaker.record(false)
-            android.util.Log.i("Manina", "jev: step failed: ${e.message}")
+            android.util.Log.i("NewMediaAgent", "jev: step failed: ${e.message}")
             null
         }
     }

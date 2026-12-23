@@ -4,8 +4,6 @@
 package ai.manina.agent.ui
 
 import ai.manina.agent.R
-import ai.manina.agent.api.Credentials
-import ai.manina.agent.api.Links
 import ai.manina.agent.board.looksLikeBoard
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
@@ -30,8 +28,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.TheaterComedy
 import androidx.compose.material.icons.outlined.Circle
@@ -51,9 +47,6 @@ class SetupActions(
     val findBoard: () -> Unit,
     val pairedBoards: List<BoardItem>,
     val pick: (String) -> Unit,
-    val signIn: () -> Unit,
-    val pasteKey: () -> Unit,
-    val openUrl: (String) -> Unit,
 )
 
 /** A device the person can pick: address and name. */
@@ -62,7 +55,7 @@ data class BoardItem(val address: String, val name: String?)
 @Composable
 fun SetupScreen(vm: AppViewModel, page: SetupPage, single: Boolean, a: SetupActions) {
     fun finish() { vm.finishOnboarding(); vm.pop() }
-    val pages = SetupPage.entries.filter { ai.manina.agent.BuildConfig.ACCOUNTS || it != SetupPage.Account }
+    val pages = SetupPage.entries.filter { it != SetupPage.Account }
     fun advance() {
         if (single) return finish()
         val next = pages.getOrNull(pages.indexOf(page) + 1) ?: return finish()
@@ -86,9 +79,9 @@ fun SetupScreen(vm: AppViewModel, page: SetupPage, single: Boolean, a: SetupActi
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Space.xl).padding(bottom = Space.xl),
                 verticalArrangement = Arrangement.spacedBy(Space.xl)) {
                 when (pg) {
-                    SetupPage.Welcome -> WelcomePage(vm, a)
+                    SetupPage.Welcome -> WelcomePage()
                     SetupPage.Board -> BoardPage(vm, a)
-                    SetupPage.Account -> AccountPage(vm)
+                    SetupPage.Account -> Unit
                 }
             }
         }
@@ -104,17 +97,7 @@ fun SetupScreen(vm: AppViewModel, page: SetupPage, single: Boolean, a: SetupActi
                     if (vm.boardAddress != null && !busy) BigButton(stringResource(if (single) R.string.setup_done else R.string.continue_), null, ::advance)
                     else BigButton(stringResource(R.string.pair_board), Icons.Filled.Bluetooth, a.findBoard, enabled = !busy)
                 }
-                SetupPage.Account -> when {
-                    vm.credentials != null -> BigButton(stringResource(R.string.setup_done), null, ::advance)
-                    vm.signingIn -> Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                        BigButton(stringResource(R.string.signing_in), null, {}, enabled = false, modifier = Modifier.weight(2f))
-                        TintedButton(stringResource(R.string.cancel), null, vm::cancelSignIn, Modifier.weight(1f))
-                    }
-                    else -> Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                        BigButton(stringResource(R.string.blocker_sign_in), Icons.AutoMirrored.Filled.Login, a.signIn, modifier = Modifier.weight(1f))
-                        TintedButton(stringResource(R.string.key_title), Icons.Filled.Key, a.pasteKey, Modifier.weight(1f))
-                    }
-                }
+                SetupPage.Account -> Unit
             }
         }
     }
@@ -156,7 +139,7 @@ fun CheckRow(title: String, done: Boolean, active: Boolean = false, waiting: Boo
 }
 
 @Composable
-private fun WelcomePage(vm: AppViewModel, a: SetupActions) {
+private fun WelcomePage() {
     PageHeader(Mood.Idle, stringResource(R.string.welcome_title), stringResource(R.string.welcome_msg))
     Panel {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
@@ -169,8 +152,6 @@ private fun WelcomePage(vm: AppViewModel, a: SetupActions) {
             Text("•  " + stringResource(it), style = Type.footnote, color = p.muted)
         }
         Text(stringResource(R.string.disclosure_4), style = Type.footnote, color = p.muted)
-        Text(stringResource(R.string.privacy_policy), style = Type.footnote.copy(fontWeight = FontWeight.SemiBold), color = p.accent,
-            modifier = Modifier.clickable { a.openUrl(Links.PRIVACY) }.padding(vertical = Space.xs))
     }
 }
 
@@ -223,25 +204,6 @@ private fun BoardPage(vm: AppViewModel, a: SetupActions) {
     }
     if (!paired) Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
         Text(stringResource(R.string.board_try_without), style = Type.footnote, color = p.muted)
-        Text(stringResource(R.string.get_board), style = Type.footnote.copy(fontWeight = FontWeight.SemiBold), color = p.accent,
-            modifier = Modifier.clickable { a.openUrl(Links.HARDWARE) }.padding(vertical = Space.xs))
         TintedButton(stringResource(R.string.demo_try), Icons.Filled.TheaterComedy, vm::enterDemo)
     }
-}
-
-@Composable
-private fun AccountPage(vm: AppViewModel) {
-    val c = vm.credentials
-    PageHeader(if (c != null) Mood.Success else Mood.Idle, stringResource(R.string.account_title), stringResource(R.string.account_msg))
-    Panel {
-        CheckRow(
-            stringResource(if (c != null) R.string.signed_in else R.string.not_signed_in), done = c != null, active = c == null, waiting = vm.signingIn,
-            detail = when (c) {
-                is Credentials.Account -> c.email.ifEmpty { "manina.ai" }
-                is Credentials.Key -> stringResource(R.string.using_key)
-                null -> null
-            },
-        )
-    }
-    vm.notice?.let { Notice(it) }
 }

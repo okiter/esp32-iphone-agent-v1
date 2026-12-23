@@ -31,7 +31,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.MoreHoriz
@@ -76,7 +75,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class ReviewActions(
-    val report: (ReportTarget) -> Unit,
     /** Start [goal] again (with [steps], one per line); [intent]: the saved intent it runs for. */
     val runAgain: (goal: String, steps: String, intent: SavedIntent?) -> Unit,
     /** Open the parameterized fixed business intent to reconfigure and run. */
@@ -139,9 +137,6 @@ fun ReviewScreen(vm: AppViewModel, run: SavedRun, a: ReviewActions) {
     LaunchedEffect(index) { if (!videoMode) steps.getOrNull(index)?.step?.t?.let { videoTime = it } }
     Column(Modifier.fillMaxSize().background(p.grouped)) {
         TitleBar(run.goal.lineSequence().firstOrNull().orEmpty().ifBlank { stringResource(R.string.untitled_run) }, stringResource(R.string.tab_runs), vm::pop) {
-            IconButton(onClick = { a.report(ReportTarget(run.id, run.goal, null, summary)) }) {
-                Icon(Icons.Filled.Flag, stringResource(R.string.report), tint = p.accent)
-            }
             Box {
                 IconButton(onClick = { more = true }) { Icon(Icons.Filled.MoreHoriz, stringResource(R.string.more), tint = p.accent) }
                 DropdownMenu(more, { more = false }, containerColor = p.surface) {
@@ -207,7 +202,6 @@ fun ReviewScreen(vm: AppViewModel, run: SavedRun, a: ReviewActions) {
                         steps.removeAt(index); save()
                         index = index.coerceAtMost(maxOf(0, steps.lastIndex))
                     },
-                    report = { a.report(ReportTarget(run.id, run.goal, d.step.n, "${d.step.op} ${d.step.text} ${d.step.value}".trim())) },
                     nextUnsure = next?.let { { index = it; playing = false } },
                 ))
                 ReviewTimeline(steps, index) { index = it; playing = false }
@@ -221,7 +215,7 @@ fun ReviewScreen(vm: AppViewModel, run: SavedRun, a: ReviewActions) {
             BigButton(stringResource(R.string.preset_reconfigure), Icons.Filled.Tune, { a.reconfigurePreset(presetTarget.id) })
         }
     }
-    if (showPlan) PlanDialog(run.plan, onReport = { showPlan = false; a.report(ReportTarget(run.id, run.goal, null, run.plan)) }) { showPlan = false }
+    if (showPlan) PlanDialog(run.plan) { showPlan = false }
     if (deleting) ConfirmDialog(stringResource(R.string.delete_run_confirm), stringResource(R.string.delete_run),
         onConfirm = { deleting = false; vm.pop(); vm.deleteRun(run.id) }, onCancel = { deleting = false })
     correcting?.let { i ->

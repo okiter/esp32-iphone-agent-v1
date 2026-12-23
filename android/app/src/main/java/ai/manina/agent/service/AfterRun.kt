@@ -18,7 +18,7 @@ import android.util.Log
 import kotlinx.coroutines.launch
 
 object AfterRun {
-    private const val TAG = "Manina"
+    private const val TAG = "NewMediaAgent"
 
     /** Whose plan this run uses: the intent's, else the typed goal's. */
     class Owner(val id: String, val prompt: String, val name: String, val reuse: Boolean)

@@ -66,7 +66,7 @@ object TaskBus {
 
 class TaskService : Service() {
     companion object {
-        private const val TAG = "Manina"
+        private const val TAG = "NewMediaAgent"
         private const val CHANNEL = RunNotices.CHANNEL
         private const val CHANNEL_GUIDE = RunNotices.CHANNEL_GUIDE
         private const val ID_RUNNING = 1

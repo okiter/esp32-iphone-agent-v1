@@ -41,7 +41,6 @@ class RootActions(
     val home: HomeActions,
     val settings: SettingsActions,
     val setup: SetupActions,
-    val report: (ReportTarget) -> Unit,
 )
 
 @Composable
@@ -60,7 +59,7 @@ fun Root(vm: AppViewModel, run: RunState?, instruction: Instruction, instruction
     Box(Modifier.fillMaxSize().background(p.grouped).imePadding()) {
         when (val r = vm.route) {
             is Route.Review -> vm.run(r.id)?.let { saved ->
-                ReviewScreen(vm, saved, ReviewActions(a.report, runAgain = { goal, steps, intent ->
+                ReviewScreen(vm, saved, ReviewActions(runAgain = { goal, steps, intent ->
                     vm.pop(); vm.tab = Tab.Agent
                     if (intent != null) a.home.startIntent(intent) else a.home.start(goal, steps, false)
                 }, reconfigurePreset = { presetId ->

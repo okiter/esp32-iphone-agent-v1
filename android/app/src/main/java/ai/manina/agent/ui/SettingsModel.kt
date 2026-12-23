@@ -7,7 +7,6 @@ package ai.manina.agent.ui
 import ai.manina.agent.App
 import ai.manina.agent.R
 import ai.manina.agent.api.ApiError
-import ai.manina.agent.api.Credentials
 import ai.manina.agent.model.AIConsent
 import ai.manina.agent.model.LlmClient
 import ai.manina.agent.model.ModelSettings
@@ -197,7 +196,7 @@ fun ModelSettingsScreen(vm: AppViewModel, a: SettingsActions) {
 
     SubPage(stringResource(R.string.m_model), vm::pop) {
         val prov = view.provider
-        Section(stringResource(R.string.m_provider_section), footer = if (prov == Provider.Manina) stringResource(if (ai.manina.agent.BuildConfig.ACCOUNTS) R.string.m_manina_footer else R.string.m_manina_footer_free) else null) {
+        Section(stringResource(R.string.m_provider_section), footer = if (prov == Provider.Manina) stringResource(R.string.m_provider_unset_hint) else null) {
             ListRow({ sheet = ModelSheet.Providers }, first = true) {
                 Text(stringResource(R.string.m_provider), style = Type.body, color = p.ink, modifier = Modifier.weight(1f))
                 ProviderLogo(prov, 22)
@@ -205,18 +204,7 @@ fun ModelSettingsScreen(vm: AppViewModel, a: SettingsActions) {
                 Chevron()
             }
             when (prov) {
-                Provider.Manina -> if (ai.manina.agent.BuildConfig.ACCOUNTS || vm.freeEnrolled) {
-                    val c = vm.credentials
-                    ListRow({ if (ai.manina.agent.BuildConfig.ACCOUNTS) vm.push(Route.Setup(SetupPage.Account, true)) }) {
-                        Text(stringResource(R.string.account), style = Type.body, color = p.ink, modifier = Modifier.weight(1f))
-                        Text(when (c) {
-                            is Credentials.Account -> c.email.ifEmpty { "manina.ai" }
-                            is Credentials.Key -> stringResource(R.string.key_title)
-                            null -> stringResource(if (vm.freeEnrolled) R.string.m_free_enrolled else R.string.not_signed_in)
-                        }, style = Type.body, color = p.muted, maxLines = 1)
-                        Chevron()
-                    }
-                }
+                Provider.Manina -> Unit
                 else -> {
                     if (prov == Provider.Others) FieldRow(stringResource(R.string.m_base_url), view.baseUrl, view::setUrl, "https://…/v1", KeyboardType.Uri)
                     FieldRow(stringResource(R.string.m_api_key), view.apiKey, view::setKey,
@@ -340,7 +328,7 @@ fun Chevron() = Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = 
 @Composable
 fun ProviderLogo(provider: Provider, size: Int) {
     Box(Modifier.size(size.dp).clip(RoundedCornerShape((size * 0.27f).dp)).background(p.fill), contentAlignment = Alignment.Center) {
-        val letter = provider.letter
+        val letter = if (provider == Provider.Manina) "" else provider.letter
         if (letter.isEmpty()) Icon(Icons.Filled.Dns, null, tint = p.ink, modifier = Modifier.size((size * 0.5f).dp))
         else Text(letter, style = Type.caption.copy(fontSize = (size * 0.4f).sp, fontWeight = FontWeight.Bold), color = p.ink, maxLines = 1)
     }
@@ -349,6 +337,7 @@ fun ProviderLogo(provider: Provider, size: Int) {
 @Composable
 fun providerName(provider: Provider) = when (provider) {
     Provider.Others -> stringResource(R.string.m_custom_endpoint)
+    Provider.Manina -> stringResource(R.string.m_provider_unset)
     else -> provider.title
 }
 

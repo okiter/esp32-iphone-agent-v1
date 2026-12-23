@@ -9,11 +9,8 @@ import ai.manina.agent.model.ToolSpec
 import ai.manina.agent.model.ToolStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
@@ -30,14 +27,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import java.io.File
-import java.util.Locale
 
 /** "Tools · 2 on", the row on the Model page. */
 @Composable
@@ -50,7 +45,7 @@ fun ToolsRow(vm: AppViewModel) {
 }
 
 @Composable
-fun ToolsScreen(vm: AppViewModel, a: SettingsActions) {
+fun ToolsScreen(vm: AppViewModel) {
     val context = LocalContext.current
     val store = remember { ToolStore.of((context.applicationContext as App).store) }
     var revision by remember { mutableIntStateOf(0) } // the store isn't observable: bumped after each change
@@ -83,10 +78,6 @@ fun ToolsScreen(vm: AppViewModel, a: SettingsActions) {
                 shareFile(context, File(dir, ToolStore.FILE_NAME).apply { writeText(store.export()) })
             }
         }
-        Text(stringResource(R.string.tools_how), style = Type.footnote, color = p.accent,
-            modifier = Modifier.padding(horizontal = Space.xxl).clip(RoundedCornerShape(4.dp)).clickable {
-                a.openUrl(if (Locale.getDefault().language == "zh") "https://manina.ai/zh/docs/tools?from=app" else "https://manina.ai/docs/tools?from=app")
-            })
     }
     editing?.let { t -> ToolDialog(t, store, onClose = { editing = null; revision++ }) }
     problem?.let { Alert(stringResource(R.string.tools_cant_import), { problem = null }, stringResource(R.string.ok), { problem = null }, dismiss = null,

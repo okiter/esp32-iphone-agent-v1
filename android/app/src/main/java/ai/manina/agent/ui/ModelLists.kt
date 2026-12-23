@@ -65,10 +65,6 @@ fun ProviderListScreen(view: ModelView, onClose: () -> Unit) {
         Segmented(listOf(stringResource(R.string.m_show_all), stringResource(R.string.m_configured)), if (configuredOnly) 1 else 0) {
             configuredOnly = it == 1
         }
-        if (!configuredOnly) Section {
-            ProviderRow(Provider.Manina, Provider.Manina.title, stringResource(R.string.m_manina_subtitle), false,
-                view.provider == Provider.Manina, first = true) { pick(Provider.Manina) }
-        }
         if (recommended.isNotEmpty()) Section(stringResource(R.string.m_recommended)) {
             recommended.forEachIndexed { i, p -> ProviderRow(p, p.title, p.host, view.configured(p), view.provider == p, i == 0) { pick(p) } }
         }

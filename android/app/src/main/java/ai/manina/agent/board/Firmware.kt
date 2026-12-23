@@ -90,7 +90,7 @@ object Firmware {
     /** A signed release for exactly this channel. */
     fun accept(json: String, target: String, key: ByteArray = PUBLIC_KEY): FirmwareRelease {
         val r = FirmwareRelease.parse(json) ?: throw Failure("not a firmware release")
-        if (!verify(r, key)) throw Failure("the firmware release isn't signed by Manina")
+        if (!verify(r, key)) throw Failure("the firmware release isn't signed by the expected key")
         if (r.channel != target) throw Failure("a release for ${r.channel}, not $target")
         return r
     }
