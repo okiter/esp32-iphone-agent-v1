@@ -138,4 +138,5 @@
 - **2026-12-23 红米第三轮：列表 TYPE 重试直接返回 chip 坐标，绕过选卡恢复（轨迹 `178aa65b`）**：
   - 轨迹：前 27 步正常完成 2 篇笔记评论（全部脚本发送）；第 28 步回到列表后模型复读计划 `TYPE`，`blockedListType` 重试第一次直接返回 `TAP (352,175)‰`（像素约 `(190,205)`，落在「搭子组队」chip），该路径不经过 `recoverListChoice` 的 chrome 过滤而被直接执行，列表切到「搭子组队」标签；随后模型两次 WAIT 无变化，运行以 `status=needs`（30 步，`NEED_OPEN_COMMENT_PREFIX` 提示先打开评论框）结束。
   - 修复：`RunLoop.act` 在 `blockedListType` 处理后、执行任何列表态 `tap` 前统一用 `listOcrChrome(s)` + `inListChrome` 校验；命中页面装饰（搜索栏/标签行/筛选 chip/AI 总结卡片/搜索建议块）时追加拒绝提示并调用 `recoverListChoice`（安全卡片/镜像列/OCR 兜底），无安全选择时等待新帧而不是点击 chrome。新增 `runLoopRejectsTapOnDynamicChipRowFromListTypeRetry` 单测复现「TYPE 重试第一次即返回 chip 坐标」路径。
-  - 验证：`android/tools/verify.sh --offline` 通过（296 项单测全绿，0 failures/errors/skipped）；待提交部署后红米复测。
+  - 验证：`android/tools/verify.sh --offline` 通过（296 项单测全绿，0 failures/errors/skipped）。
+  - 复测（红米 M2102J2SC，修复提交 `915149a`，轨迹 `f5c9306d`）：`status=done`，56 步 / 234 秒，答案「已完成 5/5 条笔记评论。」；4 次列表恢复选卡（第 24、32、40、48 步）坐标 `(750,742)`、`(251,304)`、`(244,526)`、`(92,677)` 全部落在笔记卡片，未再命中「搭子组队」chip；5 次红色发送与 5 次返回列表全部脚本执行（`llm_ms=0`）；`learned_coords.xml` 12 个槽位全部可信（`trusted_runs` 6–13，`comment.send_attached=6`），`consecutive_fails=0`。
