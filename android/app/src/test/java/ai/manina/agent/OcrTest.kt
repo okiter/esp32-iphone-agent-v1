@@ -245,7 +245,8 @@ class OcrTest {
      * line on the list it re-asks the model instead of waiting on the wrong screen.
      */
     @Test fun runLoopSkipsUnavailableNoteAndReturnsToList() = runTest {
-        val tracker = ListVisitTracker(targetCount = 1, commentPool = listOf("好"), searchKeyword = "")
+        // No comment target: this scenario ends with the model's DONE once the dead note is skipped.
+        val tracker = ListVisitTracker(targetCount = 0, commentPool = listOf("好"), searchKeyword = "")
         tracker.onAction(Action("tap", 500, 700), changed = true) // LIST -> DETAIL
         val dead = listOf(line("当前内容无法展示", 150, 400, 300), line("跳转Ta的主页 · 2秒", 100, 470, 350))
         val phone = Screens("detail", mapOf("detail" to dead, "list" to emptyList())) { s, m ->
@@ -307,7 +308,8 @@ class OcrTest {
 
     /** A preset run retries a transient "offscreen"/"lost" model reply instead of pausing for a person. */
     @Test fun runLoopRetriesTransientOffscreenReplyInPresetFlow() = runTest {
-        val tracker = ListVisitTracker(targetCount = 1, commentPool = listOf("好"), searchKeyword = "")
+        // No comment target: this scenario only covers the transient offscreen retry before the model's DONE.
+        val tracker = ListVisitTracker(targetCount = 0, commentPool = listOf("好"), searchKeyword = "")
         val phone = Screens("s", emptyMap()) { s, _ -> s }
         val brain = OneBrain(mutableListOf(
             """{"op":"TAP","op_prob":0.9,"step":"s","step_text":"点击卡片","point":{"x":300,"y":600},"present_prob":0.1}""",

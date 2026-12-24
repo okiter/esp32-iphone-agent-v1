@@ -1063,6 +1063,17 @@ class ListVisitTracker(
             "tap a fully visible unvisited note card further down (y >= 250) or execute SWIPE_UP to gently scroll for new notes."
     }
 
+    /**
+     * Guard for DONE: a tracked preset run is complete only after its comment target count is reached. The vision
+     * model can reply DONE on the very first frame (Redmi cold-start run 114eb7b1 on the 发现 feed, 0/5 comments),
+     * so a premature DONE is rejected instead of ending the run as a false "done".
+     */
+    fun guardDone(): String? {
+        if (targetCount <= 0 || isTargetReached) return null
+        return "${EARLY_DONE_PREFIX}only $completedCount/$targetCount comments completed. " +
+            "Do the next step for the current screen; reply DONE only after $targetCount comments are done."
+    }
+
     /** Guard for TYPE on the search results list: a comment cannot be typed there (open a note first). */
     fun guardListType(text: String): String? {
         if (screen != Screen.LIST || searchKeyword.isBlank()) return null
@@ -1090,6 +1101,9 @@ class ListVisitTracker(
     fun insist(previousReason: String): String = when {
         previousReason.startsWith(TARGET_PREFIX) ->
             "${TARGET_PREFIX}You already finished $completedCount/$targetCount comments. Reply with DONE immediately."
+        previousReason.startsWith(EARLY_DONE_PREFIX) ->
+            "${EARLY_DONE_PREFIX}Do NOT reply DONE yet: only $completedCount/$targetCount comments are completed. " +
+                "Continue with the next step on the current screen."
         previousReason.startsWith(SAME_NOTE_PREFIX) ->
             "${SAME_NOTE_PREFIX}Do NOT comment twice on this note. Locate and tap the top-left '<' back arrow right now to exit to the list."
         previousReason.startsWith(STILL_IN_DETAIL_PREFIX) ->
@@ -1273,6 +1287,7 @@ class ListVisitTracker(
 
         const val REVISIT_PREFIX = "Not done: card near "
         const val TARGET_PREFIX = "Not done: target reached — "
+        const val EARLY_DONE_PREFIX = "Not done: target count not reached — "
         const val SAME_NOTE_PREFIX = "Not done: already commented on this note — "
         const val STILL_IN_DETAIL_PREFIX = "Not done: still inside the commented note — "
         const val LIST_TYPE_PREFIX = "Not done: comment typed on the list — "

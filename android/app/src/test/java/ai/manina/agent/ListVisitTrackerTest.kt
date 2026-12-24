@@ -1616,7 +1616,10 @@ class ListVisitTrackerTest {
             startHome = false,
             control = control1,
             ocr = ocr1,
-            listTracker = ListVisitTracker.forPresetGoal(rendered.goal),
+            // This scenario ends right after the filter OCR flow; no comment target is needed to finish it.
+            listTracker = ListVisitTracker.forPresetGoal(
+                rendered.goal.replace(Regex("目标评论条数：1 条"), "目标评论条数：0 条"),
+            ),
         ).run()
         assertEquals("done", state1.status)
         assertTrue(helpCalls1.isEmpty())
@@ -2028,5 +2031,59 @@ class ListVisitTrackerTest {
         tracker.onAction(Action("tap", 150, 170), changed = true, majorChange = true, stepText = "1. 搜索准备与筛选")
         assertEquals(ListVisitTracker.Screen.LIST, tracker.screen)
         assertFalse(tracker.isFilterPanelConfirmed)
+    }
+
+    @Test fun runLoopRejectsPrematureDoneOnFirstFrameAndContinues() = runTest {
+        val phone = MovingPhone(frameW = 1200, frameH = 2600)
+        val ocr = object : Ocr {
+            override suspend fun read(s: Shot): List<TextLine> = listOf(
+                TextLine("发送", 820, 700, 880, 740),
+            )
+        }
+        val brain = ScriptedBrain(
+            typed = listOf("好棒"),
+            doneJson,                               // Redmi 114eb7b1: DONE on the opening frame, 0/1 comments
+            tapJson(280, 710, "打开笔记"),           // the re-ask after the rejected DONE
+            tapJson(260, 930, "说点什么"),
+            typeJson,
+            typeJson,
+            typeJson,
+            typeJson,
+            tapJson(75, 95, "左上角 < 返回"),
+            doneJson,
+        )
+        val tracker = ListVisitTracker(targetCount = 1, commentPool = listOf("好棒"))
+        val state = RunLoop(
+            brain, phone, "xhs premature done", startHome = false, ocr = ocr, listTracker = tracker,
+        ).run()
+        assertEquals("done", state.status)
+        assertTrue(brain.historiesSeen.any { it.contains(ListVisitTracker.EARLY_DONE_PREFIX) })
+        assertEquals(listOf("tap 280,710", "tap 260,930", "type 好棒", "tap 850,720", "tap 75,95"), phone.did)
+        assertEquals(1, state.steps.count { it.action == "done" })
+    }
+
+    @Test fun runLoopPausesInsteadOfFalseDoneWhenModelKeepsAnsweringDoneBeforeTarget() = runTest {
+        val phone = MovingPhone(frameW = 1200, frameH = 2600)
+        val helpCalls = mutableListOf<String>()
+        val control = object : RunControl {
+            override suspend fun help(reason: String, takingOver: Boolean): String {
+                helpCalls += reason
+                return "stop"
+            }
+        }
+        val brain = object : Brain {
+            override suspend fun plan(goal: String, image: String, runId: String, ask: Ask): String = "1. 评论"
+            override suspend fun act(goal: String, image: String, plan: String, history: String, runId: String): ActResult =
+                readAct(doneJson)
+        }
+        val tracker = ListVisitTracker(targetCount = 1, commentPool = listOf("好棒"))
+        val state = RunLoop(
+            brain, phone, "xhs insists done", startHome = false, control = control, listTracker = tracker,
+        ).run()
+        assertTrue(state.status != "done")
+        assertEquals("needs", state.status)
+        assertEquals(RunLoop.PREMATURE_DONE_HELP, state.message)
+        assertTrue(state.answer.isBlank())
+        assertTrue(helpCalls.contains(RunLoop.PREMATURE_DONE_HELP))
     }
 }

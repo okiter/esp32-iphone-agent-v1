@@ -118,6 +118,8 @@ class RunLoop(
         const val LEAVE_MS = 900L
         const val TYPE_HELP = "type the text"
         const val OPEN_HELP = "open the app"
+        /** Help reason when the model keeps answering DONE while a tracked preset's comment target is unreached. */
+        const val PREMATURE_DONE_HELP = "评论目标还没完成，模型却反复要求结束"
         /** Top share of the screen treated as the comment input box (below it: the IME candidate strip/keyboard). */
         private const val PASTE_BOX_BAND = 0.62
         /** Bottom-bar words of product-promotion notes, whose detail page replaces the comment bar with a shop card. */
@@ -199,6 +201,8 @@ class RunLoop(
     private var pendingScriptSlot: String? = null
     private var unresolvedBlockWaits = 0
     private var consecutiveUnsureRetries = 0
+    /** Steps in a row where the model's DONE was refused because the tracked comment target is not reached. */
+    private var prematureDoneWaits = 0
     private var same = 0
     /** Clock lines (ClockLine.kt) already set in this run. */
     private val clockLines = mutableSetOf<String>()
@@ -378,6 +382,7 @@ class RunLoop(
     }
 
     private fun record(a: Action, stepHint: String = "", fromScript: Boolean = false, scriptSlot: String? = null) {
+        if (a.action != "wait") prematureDoneWaits = 0
         action = a
         actionStepText = stepHint
         actionFromScript = fromScript
@@ -673,6 +678,7 @@ class RunLoop(
                 nextWhy.startsWith(RepeatGuard.PREFIX) -> RepeatGuard.insist(candidate(d, s)!!.action)
                 nextWhy.startsWith(ListVisitTracker.REVISIT_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.TARGET_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.EARLY_DONE_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.SAME_NOTE_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.STILL_IN_DETAIL_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.NEED_OPEN_COMMENT_PREFIX) ||
@@ -1164,6 +1170,7 @@ class RunLoop(
 
     /** Why [d] isn't sent as it is (Guards.kt), or null; [PingPong.STUCK]: asking the model again won't help. */
     private fun guard(d: Decision, s: Shot, stepText: String = ""): String? {
+        if (d.kind == "done") listTracker?.guardDone()?.let { return it }
         trackerCandidate(d, s)?.let { listTracker?.guard(it, stepText) }?.let { return it }
         val c = candidate(d, s) ?: return null
         if (RepeatGuard.repeated(c, moves.lastOrNull(), moveChanged)) return RepeatGuard.reason(c.action)
@@ -1511,6 +1518,19 @@ class RunLoop(
     private suspend fun finishDone(r: ActResult, s: Shot, value: (String) -> Unit): Boolean {
         val text = r.text
         if (part != null) { partDone = true; history += "part done: ${r.answer.trim().ifEmpty { text }}"; return false }
+        // A tracked preset run has not reached its comment target yet (e.g. the vision model answered DONE on the
+        // opening 发现 feed): keep the run going and wait for a fresh frame; a second consecutive refusal hands the
+        // run back to the person instead of reporting a false "done".
+        listTracker?.guardDone()?.let { why ->
+            history += why
+            prematureDoneWaits++
+            if (prematureDoneWaits >= 2) {
+                prematureDoneWaits = 0
+                return handBack(PREMATURE_DONE_HELP)
+            }
+            record(Action("wait"), "未达目标不结束", false, null)
+            return true
+        }
         recorder?.audit(goalText(), s)?.let { reason ->
             // iOS recordAudit: the run goes on to fix what the check found
             history += reason
