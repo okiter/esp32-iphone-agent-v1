@@ -2086,4 +2086,134 @@ class ListVisitTrackerTest {
         assertTrue(state.answer.isBlank())
         assertTrue(helpCalls.contains(RunLoop.PREMATURE_DONE_HELP))
     }
+
+    @Test fun blocksAlbumPickOutsideFirstThumbnailAndRejectsVideoPick() {
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("好棒"),
+            requiresAlbumEmoji = true,
+            albumEmojiPos = 1,
+        )
+        tracker.onAction(Action("tap", 500, 700), changed = true)
+        tracker.onAction(Action("tap", 250, 946), changed = true, majorChange = true, stepText = "点 说点什么")
+        tracker.onAction(Action("type", text = "好棒"), changed = true)
+        tracker.onAction(Action("tap", 201, 528), changed = true, majorChange = true, stepText = "相册图标")
+        assertEquals(ListVisitTracker.AlbumState.PICKING_IMAGE, tracker.albumState)
+        assertTrue(tracker.isAlbumPickingUnpicked)
+        // Redmi 22bd93d5 step 32: the third column's circle (a video thumbnail) is not the first image.
+        val blocked = tracker.guard(Action("tap", 944, 162), stepText = "点击第1张缩略图右上角的空心圆圈")
+        assertNotNull(blocked)
+        assertTrue(blocked!!.startsWith(ListVisitTracker.ALBUM_FIRST_IMAGE_PREFIX))
+        assertNotNull(tracker.guard(Action("tap", 614, 162), stepText = "点击第1张缩略图右上角的空心圆圈"))
+        // The first thumbnail (top-left cell) is allowed.
+        assertNull(tracker.guard(Action("tap", 284, 161), stepText = "点击第1张缩略图右上角的空心圆圈"))
+        // A picked video thumbnail is undone: selection cleared, wrong spot returned, observation dropped.
+        tracker.onAction(Action("tap", 944, 162), changed = true, stepText = "点击第1张缩略图右上角的空心圆圈")
+        assertTrue(tracker.isAlbumPicked)
+        assertEquals(ListVisitTracker.Spot(944, 162), tracker.albumPickSpot)
+        assertEquals(ListVisitTracker.Spot(944, 162), tracker.rejectAlbumPick())
+        assertFalse(tracker.isAlbumPicked)
+        assertNull(tracker.rejectAlbumPick())
+        assertNull(tracker.guard(Action("tap", 284, 161), stepText = "点击第1张缩略图右上角的空心圆圈"))
+    }
+
+    @Test fun runLoopTapsPhotosTabBeforeAlbumPickAndKeepsFirstImage() = runTest {
+        val phone = MovingPhone(frameW = 1200, frameH = 2600)
+        val ocr = object : Ocr {
+            override suspend fun read(s: Shot): List<TextLine> = listOf(
+                TextLine("照片", 620, 90, 680, 120),
+                TextLine("最多支持9张图片", 380, 900, 620, 930),
+            )
+        }
+        val brain = ScriptedBrain(
+            typed = listOf("好棒"),
+            tapJson(280, 710, "打开笔记"),
+            tapJson(260, 930, "说点什么"),
+            typeJson,
+            tapJson(193, 528, "相册图标"),     // opens the album picker (全部 tab: photos and videos)
+            tapJson(284, 161, "勾选第1张"),    // after the loop's own 照片-tab tap
+            tapJson(875, 942, "完成(1)"),
+            tapJson(875, 320, "发送"),
+            tapJson(56, 70, "返回"),
+            doneJson,
+        )
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("好棒"),
+            requiresAlbumEmoji = true,
+            albumEmojiPos = 1,
+        )
+        val state = RunLoop(
+            brain, phone, "xhs album photos tab", startHome = false, ocr = ocr, listTracker = tracker,
+        ).run()
+        assertEquals(state.message, "done", state.status)
+        assertEquals(
+            listOf(
+                "tap 280,710",
+                "tap 260,930",
+                "type 好棒",
+                "tap 193,528",
+                "tap 650,105",  // the loop's own tap on the 「照片」 tab, OCR-located
+                "tap 284,161",
+                "tap 875,942",
+                "tap 875,320",
+                "tap 56,70",
+            ),
+            phone.did,
+        )
+        assertTrue(state.steps.any { it.text == ListVisitTracker.ALBUM_PHOTO_TAB_HINT })
+    }
+
+    @Test fun runLoopUndoesAlbumVideoPickAndPicksFirstImageAgain() = runTest {
+        val phone = MovingPhone(frameW = 1200, frameH = 2600)
+        val ocr = object : Ocr {
+            private var videoOnce = true
+            override suspend fun read(s: Shot): List<TextLine> =
+                if (videoOnce && phone.did.lastOrNull() == "tap 284,161") {
+                    videoOnce = false
+                    listOf(TextLine("最多只能选择1个视频", 380, 900, 700, 930))
+                } else {
+                    emptyList()
+                }
+        }
+        val brain = ScriptedBrain(
+            typed = listOf("好棒"),
+            tapJson(280, 710, "打开笔记"),
+            tapJson(260, 930, "说点什么"),
+            typeJson,
+            tapJson(193, 528, "相册图标"),
+            tapJson(284, 161, "勾选第1张"),    // this pick turns out to be a video thumbnail
+            tapJson(284, 161, "勾选第1张"),    // picked again after the loop undid it
+            tapJson(875, 942, "完成(1)"),
+            tapJson(875, 320, "发送"),
+            tapJson(56, 70, "返回"),
+            doneJson,
+        )
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("好棒"),
+            requiresAlbumEmoji = true,
+            albumEmojiPos = 1,
+        )
+        val state = RunLoop(
+            brain, phone, "xhs album video undo", startHome = false, ocr = ocr, listTracker = tracker,
+        ).run()
+        assertEquals(state.message, "done", state.status)
+        assertEquals(
+            listOf(
+                "tap 280,710",
+                "tap 260,930",
+                "type 好棒",
+                "tap 193,528",
+                "tap 284,161",
+                "tap 284,161",  // the loop's undo tap unselects the video
+                "tap 284,161",
+                "tap 875,942",
+                "tap 875,320",
+                "tap 56,70",
+            ),
+            phone.did,
+        )
+        assertTrue(state.steps.any { it.text == ListVisitTracker.ALBUM_UNDO_PICK_HINT })
+    }
 }

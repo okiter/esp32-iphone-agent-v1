@@ -88,6 +88,10 @@ class ListVisitTracker(
     private var openedCommentSheet = false
     var albumState: AlbumState = AlbumState.NONE
         private set
+    /** Normalized spot of the last album-grid pick (the circle tapped to select a thumbnail). */
+    var albumPickSpot: Spot? = null
+        private set
+    private var photoTabTapped = false
     private var sendTapsAfterType = 0
     private var lastExitHadSingleSendTap = false
     private var detailSwipes = 0
@@ -105,6 +109,14 @@ class ListVisitTracker(
     val completedCount: Int get() = comments.size
     val isTargetReached: Boolean get() = targetCount > 0 && completedCount >= targetCount
     val isCommentSheetOpen: Boolean get() = openedCommentSheet
+    /** True while the album picker is open and no thumbnail is picked yet. */
+    val isAlbumPickingUnpicked: Boolean
+        get() = screen == Screen.DETAIL && albumState == AlbumState.PICKING_IMAGE && !albumChecked
+    /** True while the album picker shows a picked thumbnail (before 「完成(1)」). */
+    val isAlbumPicked: Boolean
+        get() = screen == Screen.DETAIL && albumState == AlbumState.PICKING_IMAGE && albumChecked
+    /** True once the loop tapped the album picker's 「照片」 tab for this pick. */
+    val albumPhotoTabTapped: Boolean get() = photoTabTapped
     /** True on a freshly opened note detail page before its comment box has been opened or typed in. */
     val isFreshNoteDetail: Boolean get() =
         screen == Screen.DETAIL && !openedCommentSheet && !commentedInCurrentDetail && !commentSent
@@ -253,6 +265,24 @@ class ListVisitTracker(
     }
 
     fun noteAutoOpenFilter() { autoOpenFilterAttempted = true }
+
+    /** Remembers that the album picker's 「照片」 tab was tapped for this pick (no repeat, no retry after a miss). */
+    fun noteAlbumPhotoTabTapped() { photoTabTapped = true }
+
+    /**
+     * Undoes a wrong album pick (e.g. a video thumbnail: the requirement is the album's first image). Clears the
+     * selection, drops the unverified album-checkbox observation, forgets the 「照片」 tab attempt and returns the
+     * normalized spot that was picked so the caller can tap it again to unselect.
+     */
+    fun rejectAlbumPick(): Spot? {
+        if (!albumChecked) return null
+        albumChecked = false
+        photoTabTapped = false
+        currentNoteObservations.remove(LearnedCoordStore.Slots.albumCheckbox(albumEmojiPos))
+        val spot = albumPickSpot
+        albumPickSpot = null
+        return spot
+    }
 
     /**
      * True when OCR still shows a note detail page (comment bar or its like/collect/comment row), used to notice that
@@ -633,6 +663,8 @@ class ListVisitTracker(
                 val x = a.x ?: return
                 val y = a.y ?: return
                 if (albumState == AlbumState.PICKING_IMAGE) {
+                    // The loop's own 照片-tab tap and the undo of a wrong (video) pick never change the selection.
+                    if (stepText == ALBUM_PHOTO_TAB_HINT || stepText == ALBUM_UNDO_PICK_HINT) return
                     val doneTapped = scriptSlot == LearnedCoordStore.Slots.ALBUM_DONE || isAlbumDone(x, y, stepText)
                     val backTapped = isBackCorner(x, y, stepText)
                     if (doneTapped) {
@@ -640,18 +672,25 @@ class ListVisitTracker(
                             albumState = AlbumState.ATTACHED
                             openedCommentSheet = true
                             confirmedDetail = true
+                            albumPickSpot = null
+                            photoTabTapped = false
                             currentNoteObservations[LearnedCoordStore.Slots.ALBUM_DONE] = Spot(x, y)
                         } else {
                             // Tapped Done without returning to comment sheet (e.g. button still disabled because checkbox missed).
                             albumChecked = false
+                            albumPickSpot = null
+                            photoTabTapped = false
                         }
                     } else if (backTapped && majorChange) {
                         albumState = AlbumState.NONE
                         albumChecked = false
+                        albumPickSpot = null
+                        photoTabTapped = false
                         currentNoteObservations.remove(LearnedCoordStore.Slots.ALBUM_ICON)
                         currentNoteObservations.remove(LearnedCoordStore.Slots.albumCheckbox(albumEmojiPos))
                     } else if (changed && !albumChecked && isAlbumGridSpot(x, y, stepText)) {
                         albumChecked = true
+                        albumPickSpot = Spot(x, y)
                         currentNoteObservations[LearnedCoordStore.Slots.albumCheckbox(albumEmojiPos)] = Spot(x, y)
                     }
                     return
@@ -717,6 +756,8 @@ class ListVisitTracker(
                 if (albumState == AlbumState.PICKING_IMAGE) {
                     albumState = AlbumState.NONE
                     albumChecked = false
+                    albumPickSpot = null
+                    photoTabTapped = false
                     currentNoteObservations.remove(LearnedCoordStore.Slots.albumCheckbox(albumEmojiPos))
                 } else if (openedCommentSheet && sendTapsAfterType == 0) {
                     openedCommentSheet = false
@@ -806,6 +847,10 @@ class ListVisitTracker(
             (x in ALBUM_DONE_MIN_X..ALBUM_DONE_MAX_X && y in ALBUM_DONE_MIN_Y..ALBUM_DONE_MAX_Y)
     }
 
+    /** The album grid's first thumbnail: leftmost column, top row (its checkbox circle sits around 26%, 16%). */
+    private fun isFirstAlbumThumbnail(x: Int, y: Int): Boolean =
+        x in FIRST_ALBUM_MIN_X..FIRST_ALBUM_MAX_X && y in FIRST_ALBUM_MIN_Y..FIRST_ALBUM_MAX_Y
+
     private fun isAlbumGridSpot(x: Int, y: Int, stepText: String): Boolean {
         val hint = shortStepHint(stepText)
         if (hint.containsAny("发送", "send") && x >= SEND_BTN_MIN_X) return false
@@ -881,6 +926,8 @@ class ListVisitTracker(
         openedCommentSheet = false
         albumState = AlbumState.NONE
         albumChecked = false
+        albumPickSpot = null
+        photoTabTapped = false
         commentSent = false
         openedVideoCommentDrawer = false
         detailBackWarned = false
@@ -995,6 +1042,12 @@ class ListVisitTracker(
                 } else if (isBlockedTapInAlbumPicker(x, y, stepText)) {
                     return "${ALBUM_REQUIRED_PREFIX}You are on the album grid: finish choosing image #$albumEmojiPos first! " +
                         "Tap the top-right checkbox circle of image #$albumEmojiPos on screen, then tap red '完成(1)' at bottom-right."
+                } else if (albumEmojiPos == 1 && y in FIRST_ALBUM_MIN_Y..CARD_MAX_Y && !isFirstAlbumThumbnail(x, y)) {
+                    // Redmi 22bd93d5 step 32: the model tapped the top-right circle of a video in the third column;
+                    // the requirement is the first image of the album, which sits in the grid's top-left cell.
+                    return "${ALBUM_FIRST_IMAGE_PREFIX}That circle is not the first image thumbnail. " +
+                        "The requirement is the first image of the album: tap the circle at the top-right corner of the " +
+                        "FIRST thumbnail (top-left cell of the grid, left column and top row)."
                 }
             }
             if (!hasContentFilter && !commentedInCurrentDetail && !openedCommentSheet &&
@@ -1104,6 +1157,9 @@ class ListVisitTracker(
         previousReason.startsWith(EARLY_DONE_PREFIX) ->
             "${EARLY_DONE_PREFIX}Do NOT reply DONE yet: only $completedCount/$targetCount comments are completed. " +
                 "Continue with the next step on the current screen."
+        previousReason.startsWith(ALBUM_FIRST_IMAGE_PREFIX) ->
+            "${ALBUM_FIRST_IMAGE_PREFIX}Do NOT pick another thumbnail or a video. " +
+                "Tap the top-right checkbox circle of the FIRST image thumbnail at the top-left of the album grid."
         previousReason.startsWith(SAME_NOTE_PREFIX) ->
             "${SAME_NOTE_PREFIX}Do NOT comment twice on this note. Locate and tap the top-left '<' back arrow right now to exit to the list."
         previousReason.startsWith(STILL_IN_DETAIL_PREFIX) ->
@@ -1177,7 +1233,8 @@ class ListVisitTracker(
                 if (albumChecked) {
                     append("\n- 【相册选图已完成（仅支持 1 张，严禁多选！）】：你已勾选第 $albumEmojiPos 张图片，本步**只点击屏幕右下角红色「完成(1)」按钮**回到评论浮层，严禁再点其他缩略图！")
                 } else {
-                    append("\n- 【相册选图必做（仅支持 1 张）】：当前正在相册页，请在当前截图中定位第 $albumEmojiPos 张缩略图右上角空心圆圈 ○ 并点击 1 次勾选出红色「1」，随后立即点击右下角红色「完成(1)」按钮！")
+                    val order = if (albumEmojiPos == 1) "第 1 张（网格左上角第一张，必须是图片而不是视频）" else "第 $albumEmojiPos 张（必须是图片而不是视频）"
+                    append("\n- 【相册选图必做（仅支持 1 张）】：当前正在相册页，请在当前截图中定位${order}缩略图右上角空心圆圈 ○ 并点击 1 次勾选出红色「1」，随后立即点击右下角红色「完成(1)」按钮！")
                 }
             } else if (screen == Screen.DETAIL && !commentedInCurrentDetail && !openedCommentSheet && !isTargetReached) {
                 if (!hasContentFilter) {
@@ -1274,6 +1331,15 @@ class ListVisitTracker(
 
         /** Step hint for the automatic Back that leaves an unavailable note (「当前内容无法展示」) without commenting. */
         const val SKIP_NOTE_HINT = "跳过不可展示笔记"
+        /** Step hint for the loop's own tap on the album picker's 「照片」 tab (only photos, no video thumbnails). */
+        const val ALBUM_PHOTO_TAB_HINT = "TAP 相册「照片」标签（只选图片）"
+        /** Step hint for tapping a wrongly picked (video) thumbnail again to unselect it. */
+        const val ALBUM_UNDO_PICK_HINT = "取消选中的视频缩略图"
+        // First thumbnail cell of the album grid in 0..1000 screen units: left column, top row.
+        private const val FIRST_ALBUM_MIN_X = 120
+        private const val FIRST_ALBUM_MIN_Y = 125
+        private const val FIRST_ALBUM_MAX_X = 480
+        private const val FIRST_ALBUM_MAX_Y = 300
         private val DEAD_NOTE_MARKERS = listOf(
             "当前内容无法展示", "内容无法展示", "笔记无法展示", "该内容无法展示",
             "笔记已被删除", "内容已被删除", "笔记已删除", "内容已删除",
@@ -1288,6 +1354,7 @@ class ListVisitTracker(
         const val REVISIT_PREFIX = "Not done: card near "
         const val TARGET_PREFIX = "Not done: target reached — "
         const val EARLY_DONE_PREFIX = "Not done: target count not reached — "
+        const val ALBUM_FIRST_IMAGE_PREFIX = "Not done: not the first album image — "
         const val SAME_NOTE_PREFIX = "Not done: already commented on this note — "
         const val STILL_IN_DETAIL_PREFIX = "Not done: still inside the commented note — "
         const val LIST_TYPE_PREFIX = "Not done: comment typed on the list — "

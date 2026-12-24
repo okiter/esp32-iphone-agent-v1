@@ -122,6 +122,8 @@ class RunLoop(
         const val PREMATURE_DONE_HELP = "评论目标还没完成，模型却反复要求结束"
         /** Top share of the screen treated as the comment input box (below it: the IME candidate strip/keyboard). */
         private const val PASTE_BOX_BAND = 0.62
+        /** Top share of the screen where the album picker's tab row (全部 / 视频 / 照片 / 实况图) sits. */
+        private const val ALBUM_TAB_BAND = 0.2
         /** Bottom-bar words of product-promotion notes, whose detail page replaces the comment bar with a shop card. */
         private val PROMO_BAR_MARKERS = listOf("购买同款", "进店逛逛", "立即购买", "去购买", "同款", "商品")
         /** Share of the screen height below which the product-promotion shop bar sits. */
@@ -623,6 +625,8 @@ class RunLoop(
         recorder?.let { it.plan(plan); it.offer(s) }
         scriptedTypeText = null
         pendingScriptSlot = null
+        albumPhotoTabStep(s)?.let { return actOn(n, s, it) }
+        albumPickCheckStep(s, lines)?.let { return actOn(n, s, it) }
         listTracker?.takeScripted()?.let { sc -> return actOn(n, s, scriptedResult(sc, s)) }
         dynamicFilterStep(s)?.let { return actOn(n, s, it) }
         aiSummaryStep(s)?.let { return actOn(n, s, it) }
@@ -1134,6 +1138,50 @@ class RunLoop(
         val text = if (chip != null) "TAP 筛选项 ${chip.label}" else "TAP ^ 收起 筛选面板"
         return ActResult("TAP", 1.0, "script", text, null, pos, 1.0, null)
     }
+
+    /**
+     * The album picker's default 「全部」 tab mixes videos with photos and the requirement is the album's first
+     * image. Tap the picker's 「照片」 tab once per pick (OCR, top tab row) so a video thumbnail cannot be picked:
+     * Redmi 22bd93d5 step 32 picked a video, 「完成(1)」 then opened the video trim editor and the scripted
+     * send/back landed on the wrong screen.
+     */
+    private suspend fun albumPhotoTabStep(s: Shot): ActResult? {
+        val t = listTracker ?: return null
+        if (!t.isAlbumPickingUnpicked || t.albumPhotoTabTapped) return null
+        t.noteAlbumPhotoTabTapped()
+        val runner = ocrRunner ?: return null
+        val found = try {
+            runner.place("照片", s)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            TapText.Found.None
+        }
+        if (found !is TapText.Found.At || found.y > s.height * ALBUM_TAB_BAND) return null
+        return ActResult("TAP", 1.0, "script", ListVisitTracker.ALBUM_PHOTO_TAB_HINT, null, found.x to found.y, 1.0, null)
+    }
+
+    /**
+     * After a thumbnail is picked in the album picker, verify it is a photo: the picker footer reads
+     * 「最多只能选择1个视频」 when a video is selected (「最多支持9张图片」 for photos). Undo a video pick by tapping
+     * the same circle again so the next step re-taps 「照片」 and the model picks the first image again.
+     */
+    private fun albumPickCheckStep(s: Shot, lines: List<String>): ActResult? {
+        val t = listTracker ?: return null
+        if (!t.isAlbumPicked || !albumVideoSelected(lines)) return null
+        val spot = t.rejectAlbumPick() ?: return null
+        history += "The picked album thumbnail is a video, not an image. " +
+            "The requirement is the first image of the album: pick the top-left thumbnail's circle instead."
+        val point = (spot.x * s.width / 1000.0) to (spot.y * s.height / 1000.0)
+        return ActResult("TAP", 1.0, "script", ListVisitTracker.ALBUM_UNDO_PICK_HINT, null, point, 1.0, null)
+    }
+
+    /** OCR footer of the album picker while a video thumbnail is selected. */
+    private fun albumVideoSelected(lines: List<String>): Boolean =
+        lines.any { l ->
+            (l.contains("视频") && (l.contains("最多") || l.contains("只能"))) ||
+                (l.contains("video", ignoreCase = true) && l.contains("max", ignoreCase = true))
+        }
 
     /** A tracker-driven step as the loop's own answer: no model call, same guards and recording as any other. */
     private fun scriptedResult(sc: ListVisitTracker.Scripted, s: Shot): ActResult = when (sc) {
