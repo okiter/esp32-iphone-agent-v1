@@ -177,3 +177,6 @@
     - 选中后用当前帧 OCR 校验底部提示：出现「视频」类文案（「最多只能选择1个视频」对应「最多支持9张图片」）时 `albumPickCheckStep` 调 `rejectAlbumPick()` 清除勾选并丢弃该 `album_pos_1` 观测，按同一坐标再点一次取消选择并注入历史提示（`ALBUM_UNDO_PICK_HINT`），下一步重新点「照片」标签后由模型重选第一张。
     - 单测：`blocksAlbumPickOutsideFirstThumbnailAndRejectsVideoPick`、`runLoopTapsPhotosTabBeforeAlbumPickAndKeepsFirstImage`、`runLoopUndoesAlbumVideoPickAndPicksFirstImageAgain`；`android/tools/verify.sh --offline` 通过（305 项单测全绿）。
   - 复测（红米 M2102J2SC，官方视觉模型，冷启动状态续跑：`album_pos_1=2`、其余 11 槽 `trusted=3`）：`ce37960b` `status=done`，56 步 / 274.7 s，答案「已完成 5/5 条笔记评论。」；5 次选图均为「相册图标 → 脚本 `TAP 相册「照片」标签（只选图片）` `(623,112)`（`llm_ms=0`）→ 模型点第 1 张圆圈 `(284,162)` → 脚本完成/发送/返回」，19 次模型调用共 67.6 s（最长 5.5 s），1 次轻滑；`learned_coords.xml` 12 槽全部可信（`comment.album_pos_1` `trusted=3`，其余 3–4，`fails=0`），冷启动自学闭环完成。
+- **2026-12-24 全可信常规轮次验证（轨迹 `151fe806`）**：
+  - `status=done`，56 步 / 264.5 s，答案「已完成 5/5 条笔记评论。」；14 次模型调用共 51.3 s（最长 7.8 s）。
+  - 脚本化路径：5 次 `TAP 相册图标`、5 次 `TAP 相册「照片」标签（只选图片）`、5 次 `TAP 勾选相册第 1 张` `(284,161)`、5 次完成/发送/返回全部 `llm_ms=0`；5 次 `TYPE` 脚本执行；第 45、46 步各 1 次轻滑（均 `chg=True`，`hid≈1.79 s / 1.76 s`，模型发起）。`learned_coords.xml` 12 槽全部可信（`album_pos_1` 4、多数 5、`图文` 3，`fails=0`）。
