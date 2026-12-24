@@ -160,3 +160,7 @@
     - `9d7f5a99`（轻滑 v1、全新起点）`status=done`，67 步 / 357.3 s，5/5：暴露历史词条误判（模型 `OPEN 小红书` 重来后跑通），并把 `list.filter_toggle=(148,172) runs=1`、`filter.collapse=(98,124) runs=1` 写入 `learned_coords.xml`（已在设备上手工恢复为 `95,124` / `762,703` `runs=14`）。
     - `d4e65f71`（含两修复、全新起点）`status=done`，53 步 / 258.9 s，5/5：搜索图标 → 历史词条 → 脚本 `TAP 全部≡`（`llm_ms=0`）→ 5 筛选项 + 收齐全脚本 → 4 篇笔记脚本评论 → 第 42 步单次轻滑（`hid_ms≈2.47 s`）翻到下一屏 → 第 43 步模型点「搜索」重搜一次 → 第 5 篇评论完成；15 次模型调用共 57.7 s（最长 7.7 s）；`learned_coords.xml` 12 槽全部可信（`filter_toggle` runs=15、`collapse` runs=15、`send_attached=10`，`fails=0`）。
     - 说明：`8d5eeca3`/`60fa8d7f` 因坐标污染/装饰校验拦截进入低置信度 WAIT 循环（已终止）；`ab68364d` 因官方 key 余额不足（HTTP 402 `key_balance`）按约定直接停止，充值后重跑 `d4e65f71`。
+- **2026-12-24 官方模型三连复测：筛选提示词收紧（提交 `19a0b7b`；轨迹 `fced80c1`、`c55c4d7c`、`e72dc44f`、`3c36e2d4`）**：
+  - 轨迹：`fced80c1` 完成（53 步 / 251.5 s，5/5）；随后 `c55c4d7c` 在第 2 步点历史词条「北京攀岩」`(150,170)` 后进入群聊页——该步模型返回的计划标题「1. 搜索准备与筛选」含「筛选」，让 `633fdc3` 的 `filterHint` 误把历史词条点击当成打开筛选面板（FILTERING），脚本随后的筛选项/收起在群页反复乱点（`TAP ^ 收起 筛选面板` 循环 20+ 步，并把 `filter.collapse` 降级为 `runs=0 fails=2`，已手工恢复为 `762,703 runs=15`）。
+  - 修复：`ListVisitTracker.onSearching` 的 `filterHint` 收紧为步骤文字必须含「全部」（不再因「筛选/filter」泛词触发）；新增单测 `sectionHeadingMentioningFilterDoesNotTurnHistoryChipTapIntoFilterPanel`；`android/tools/verify.sh --offline` 通过。
+  - 复测：`e72dc44f` done（51 步 / 235.0 s，13 次模型调用 39.6 s），`3c36e2d4` done（51 步 / 239.3 s，13 次调用 41.7 s）；连同 `fced80c1` 三连 3/3 均 `status=done`、5/5；每轮各 1 次轻滑（`hid_ms≈1.65 s`；`fced80c1` 第一次轻滑未动、第二次生效）；`learned_coords.xml` 12 槽全部可信（`filter_toggle` 18、`collapse` 17、`send_attached` 13，`fails=0`）。
