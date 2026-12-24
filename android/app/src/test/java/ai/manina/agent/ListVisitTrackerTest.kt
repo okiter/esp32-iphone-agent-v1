@@ -1973,6 +1973,24 @@ class ListVisitTrackerTest {
         assertNull(tracker.staleOcrTapReason("发送"))
     }
 
+    @Test fun wantsFilterToggleIsTrueOnlyForPendingFilterToggleTapsOnTheList() {
+        val tracker = ListVisitTracker(
+            hasFilterTask = true,
+            searchKeyword = "露营",
+            filterChips = listOf(ListVisitTracker.FilterChip("排序依据", "最多点赞")),
+        )
+        // Still SEARCHING: not a list tap yet.
+        assertFalse(tracker.wantsFilterToggle(Action("tap", 95, 124), "全部"))
+        tracker.onAction(Action("type", text = "露营"), changed = true)
+        tracker.onAction(Action("tap", 875, 65), changed = true) // confirm search -> LIST
+        assertEquals(ListVisitTracker.Screen.LIST, tracker.screen)
+        // Redmi 60fa8d7f step 4: the scripted 全部≡ tap sits inside OCR list chrome (tabs row) but must go through.
+        assertTrue(tracker.wantsFilterToggle(Action("tap", 95, 124), "TAP 全部 ≡ 展开筛选面板"))
+        // A filter-option chip or a card is not the toggle.
+        assertFalse(tracker.wantsFilterToggle(Action("tap", 617, 216), "最新"))
+        assertFalse(tracker.wantsFilterToggle(Action("tap", 250, 600), "打开笔记"))
+    }
+
     @Test fun tapOnSearchHistoryChipConfirmsSearchInsteadOfOpeningFilterPanel() {
         val tracker = ListVisitTracker(
             targetCount = 5,

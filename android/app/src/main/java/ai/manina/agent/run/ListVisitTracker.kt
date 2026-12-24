@@ -229,6 +229,17 @@ class ListVisitTracker(
     fun shouldAutoOpenFilters(): Boolean =
         screen == Screen.LIST && hasFilterTask && !filtersApplied && visitedSpots.isEmpty() && !autoOpenFilterAttempted
 
+    /**
+     * True when [a] is a tap on the list's 全部≡ filter toggle while filter options are still pending. Such a tap is
+     * list chrome by position, but it is the one header tap that must go through (the list-chrome gate lets it by).
+     */
+    fun wantsFilterToggle(a: Action, stepText: String): Boolean {
+        if (screen != Screen.LIST || !hasFilterTask || filtersApplied) return false
+        val x = a.x ?: return false
+        val y = a.y ?: return false
+        return isFilterToggle(x, y, stepText)
+    }
+
     /** True once the user flow is already inside Xiaohongshu search/list/detail (prevents reopening home screen). */
     fun isInAppFlow(): Boolean =
         screen != Screen.SEARCHING || typedSearch || visitedSpots.isNotEmpty() || completedCount > 0 || filtersApplied

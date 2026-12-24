@@ -1421,7 +1421,12 @@ class RunLoop(
             listTapTracker.screen == ListVisitTracker.Screen.LIST && listTapTracker.isInAppFlow()
         ) {
             val chrome = listOcrChrome(s)
-            if (chrome != null && inListChrome(chrome, s, d.x, d.y)) {
+            // 全部≡ is header chrome by position, but while filters are pending it is the step to take (the
+            // scripted filter flow or the model both tap it) — only note-card chrome must be rejected.
+            val filterToggleTap = listTapTracker.wantsFilterToggle(
+                tapAction(d.x, d.y, s.width.toDouble(), s.height.toDouble()), semanticHint(r),
+            )
+            if (chrome != null && inListChrome(chrome, s, d.x, d.y) && !filterToggleTap) {
                 val historyBefore = history.toList()
                 history += "Not accepted: that is page chrome (search bar, tabs, filter chips, AI summary card or " +
                     "search suggestions); tap a regular note card below it on the results list."
