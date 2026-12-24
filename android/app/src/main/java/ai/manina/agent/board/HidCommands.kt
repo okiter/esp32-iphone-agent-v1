@@ -11,10 +11,11 @@ object HidCommands {
     /** Per-report step for a swipe's glide (firmware default 245 per 8 ms; 400 ≈ a 300 ms swipe across half the screen). */
     const val SWIPE_STEP = 400
     /**
-     * Gentler human-paced swipe step (~900 ms glide across a list swipe) so a preset run's list scroll stays a
-     * slow drag instead of a fast flick that flings past pages. Paired with [GENTLE_SWIPE_HOLD_MS].
+     * Gentler human-paced swipe step: the firmware's slowest (AbsMouse.MIN_STEP = 64), so a preset list swipe's
+     * short drag glides for about a second instead of a fast flick that flings past pages. Paired with
+     * [GENTLE_SWIPE_HOLD_MS].
      */
-    const val GENTLE_SWIPE_STEP = 120
+    const val GENTLE_SWIPE_STEP = 64
     /** Pause with the pointer still at the end of a gentle swipe before lifting: zero lift velocity, no fling. */
     const val GENTLE_SWIPE_HOLD_MS = 200L
     /** Target glide time for a gentle relative-mouse swipe (firmware reports every 8 ms). */

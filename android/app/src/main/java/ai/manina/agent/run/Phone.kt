@@ -50,6 +50,8 @@ class BoardPhone(
     private val context: Context,
     private val board: Board,
     private val capture: ScreenCapture,
+    /** Preset/gentle mode: list swipes use the shorter [Coords.swipePath] variant. */
+    private val gentleSwipe: Boolean = false,
 ) : Phone {
     override val goesHomeOnStart: Boolean get() = true
     private val apps: Map<String, String> by lazy { launcherApps(context) }
@@ -62,7 +64,7 @@ class BoardPhone(
     }
 
     override suspend fun swipe(s: Shot, direction: String) {
-        val p = Coords.swipePath(direction) ?: throw IllegalArgumentException("unknown direction $direction")
+        val p = Coords.swipePath(direction, gentleSwipe) ?: throw IllegalArgumentException("unknown direction $direction")
         val w = (s.frameW - 1).toDouble()
         val h = (s.frameH - 1).toDouble()
         board.swipe(p[0] * w, p[1] * h, p[2] * w, p[3] * h, s.frameW, s.frameH, s.rotation)

@@ -31,10 +31,14 @@ object Coords {
 
     private fun scale(f: Double) = (f * HidCommands.ABS_MAX).roundToInt().coerceIn(0, HidCommands.ABS_MAX)
 
-    /** A swipe across the middle of the screen, as fractions x1, y1, x2, y2 ("up" moves the content up). CLI's swipePath. */
-    fun swipePath(direction: String): DoubleArray? = when (direction) {
-        "up" -> doubleArrayOf(0.5, 0.72, 0.5, 0.3)
-        "down" -> doubleArrayOf(0.5, 0.3, 0.5, 0.72)
+    /**
+     * A swipe across the middle of the screen, as fractions x1, y1, x2, y2 ("up" moves the content up). CLI's swipePath.
+     * [gentle]: a shorter drag (about a quarter of the screen, matching ListVisitTracker's gentle shift) so a preset
+     * list scroll only brings the next notes into view instead of flipping a whole page.
+     */
+    fun swipePath(direction: String, gentle: Boolean = false): DoubleArray? = when (direction) {
+        "up" -> if (gentle) doubleArrayOf(0.5, 0.62, 0.5, 0.36) else doubleArrayOf(0.5, 0.72, 0.5, 0.3)
+        "down" -> if (gentle) doubleArrayOf(0.5, 0.36, 0.5, 0.62) else doubleArrayOf(0.5, 0.3, 0.5, 0.72)
         "left" -> doubleArrayOf(0.8, 0.5, 0.2, 0.5)
         "right" -> doubleArrayOf(0.2, 0.5, 0.8, 0.5)
         else -> null

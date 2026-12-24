@@ -414,7 +414,19 @@ class ListVisitTracker(
                 if (!changed) return
                 val x = a.x ?: return
                 val y = a.y ?: return
+                // 全部≡ opens the filter panel only once the search was typed or the step itself names the filter.
+                // Before that, a tap inside the same top-left block is a search history / suggestion chip (e.g.
+                // 「北京攀岩」 at (148,172) on the suggestion page): it only runs the search and lands on the list.
+                val filterHint = shortStepHint(stepText).containsAny("全部", "筛选", "filter")
                 if (isFilterToggle(x, y, stepText)) {
+                    if (!typedSearch && !filterHint) {
+                        if (majorChange) {
+                            pendingSearchConfirmSpot = null
+                            screen = Screen.LIST
+                            visitedSpots.clear()
+                        }
+                        return
+                    }
                     pendingSearchConfirmSpot = null
                     if (majorChange) {
                         screen = Screen.FILTERING

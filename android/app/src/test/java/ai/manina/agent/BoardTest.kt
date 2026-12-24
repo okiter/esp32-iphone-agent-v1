@@ -30,10 +30,21 @@ class BoardTest {
         assertEquals(0.25 to 0.75, Coords.natural(0.25, 0.75, 0))
     }
 
+    @Test fun gentleSwipePathIsShorter() {
+        val up = Coords.swipePath("up")!!
+        val gentle = Coords.swipePath("up", gentle = true)!!
+        assertEquals(0.26, gentle[1] - gentle[3], 1e-9)
+        assertTrue(up[1] - up[3] > gentle[1] - gentle[3])
+        assertTrue(gentle.all { it in 0.0..1.0 })
+        val down = Coords.swipePath("down", gentle = true)!!
+        assertEquals(gentle[1], down[3], 1e-9)
+        assertNull(Coords.swipePath("sideways", gentle = true))
+    }
+
     @Test fun commands() {
         assertEquals(listOf("abs 10 20", "click"), HidCommands.tap(10, 20))
         assertEquals(listOf("abs 1 2", "press", "abs 3 4 400", "release"), HidCommands.swipe(1, 2, 3, 4))
-        assertEquals(listOf("abs 1 2", "press", "abs 3 4 120", "release"), HidCommands.swipe(1, 2, 3, 4, HidCommands.GENTLE_SWIPE_STEP))
+        assertEquals(listOf("abs 1 2", "press", "abs 3 4 64", "release"), HidCommands.swipe(1, 2, 3, 4, HidCommands.GENTLE_SWIPE_STEP))
         assertEquals("move 5 -6", HidCommands.move(5, -6))
         // gentle mouse swipe glides ~900 ms (112 reports of 8 ms) whatever the calibration; pace stays 1..40
         assertEquals(5, HidCommands.gentleMovePace(0, -500))

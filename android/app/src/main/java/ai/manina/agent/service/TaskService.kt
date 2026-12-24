@@ -327,7 +327,7 @@ class TaskService : Service() {
     }.getOrNull()
 
     private suspend fun boardPhone(app: App, board: BoardLink, capture: ScreenCapture, gentleSwipe: Boolean = false): Phone {
-        Boards.sim?.let { return BoardPhone(this, it, capture) } // instrumentation tests only (board/Board.kt)
+        Boards.sim?.let { return BoardPhone(this, it, capture, gentleSwipe) } // instrumentation tests only (board/Board.kt)
         val address = app.store.get("board") ?: throw IllegalStateException(getString(R.string.err_no_board))
         val device = BoardPicker.device(this, address) ?: throw IllegalStateException(getString(R.string.err_no_board))
         board.connect(device)
@@ -345,7 +345,7 @@ class TaskService : Service() {
             )
         }
         Log.i(TAG, "pointer mode: ${pointer.name}")
-        return BoardPhone(this, BleBoard(this, board, pointer), capture)
+        return BoardPhone(this, BleBoard(this, board, pointer), capture, gentleSwipe)
     }
 
     private fun guidePhone(capture: ScreenCapture) = GuidePhone(this, capture, show = { ins ->

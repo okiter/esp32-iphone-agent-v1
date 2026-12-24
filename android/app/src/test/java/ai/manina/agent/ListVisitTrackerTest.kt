@@ -1972,4 +1972,26 @@ class ListVisitTrackerTest {
         assertNotNull(tracker.staleOcrTapReason("最新"))
         assertNull(tracker.staleOcrTapReason("发送"))
     }
+
+    @Test fun tapOnSearchHistoryChipConfirmsSearchInsteadOfOpeningFilterPanel() {
+        val tracker = ListVisitTracker(
+            targetCount = 5,
+            commentPool = listOf("好"),
+            searchKeyword = "北京攀岩",
+            hasFilterTask = true,
+            filterChips = listOf(ListVisitTracker.FilterChip("排序依据", "最多点赞")),
+            scriptedFlow = true,
+        )
+        tracker.onAction(Action("tap", 928, 64), changed = true)
+        // Redmi 9d7f5a99 step 4: the suggestion page's history chip 「北京攀岩」 sits inside the old 全部≡
+        // rectangle (x 15..260, y 75..200) — the tap only runs the search, it does not open the filter panel.
+        tracker.onAction(Action("tap", 148, 172), changed = true, majorChange = true,
+            stepText = "2. Type '北京攀岩' in the search bar and search")
+        assertEquals(ListVisitTracker.Screen.LIST, tracker.screen)
+        assertFalse(tracker.isFilterPanelConfirmed)
+        // A real 全部≡ tap (named in the step) still opens the filter panel.
+        tracker.onAction(Action("tap", 98, 124), changed = true, majorChange = true,
+            stepText = "3. Tap the '全部 ≡' button to open the filter panel")
+        assertEquals(ListVisitTracker.Screen.FILTERING, tracker.screen)
+    }
 }
