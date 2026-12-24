@@ -140,3 +140,23 @@
   - 修复：`RunLoop.act` 在 `blockedListType` 处理后、执行任何列表态 `tap` 前统一用 `listOcrChrome(s)` + `inListChrome` 校验；命中页面装饰（搜索栏/标签行/筛选 chip/AI 总结卡片/搜索建议块）时追加拒绝提示并调用 `recoverListChoice`（安全卡片/镜像列/OCR 兜底），无安全选择时等待新帧而不是点击 chrome。新增 `runLoopRejectsTapOnDynamicChipRowFromListTypeRetry` 单测复现「TYPE 重试第一次即返回 chip 坐标」路径。
   - 验证：`android/tools/verify.sh --offline` 通过（296 项单测全绿，0 failures/errors/skipped）。
   - 复测（红米 M2102J2SC，修复提交 `915149a`，轨迹 `f5c9306d`）：`status=done`，56 步 / 234 秒，答案「已完成 5/5 条笔记评论。」；4 次列表恢复选卡（第 24、32、40、48 步）坐标 `(750,742)`、`(251,304)`、`(244,526)`、`(92,677)` 全部落在笔记卡片，未再命中「搭子组队」chip；5 次红色发送与 5 次返回列表全部脚本执行（`llm_ms=0`）；`learned_coords.xml` 12 个槽位全部可信（`trusted_runs` 6–13，`comment.send_attached=6`），`consecutive_fails=0`。
+- **2026-12-24 官方视觉模型通道放行（提交 `900dfad`）**：
+  - 根因：`blocker()` 以 `!ownModelReady(vm)` 拦停运行，而 `ownModelReady` 定义为 `provider != Provider.Manina && ...`；若配置为官方通道（`Provider.Manina` + `hsk_` key/登录）会被拦回设置页。
+  - 修复：`HomeScreen.maninaReady(vm)`（`provider == Provider.Manina && vm.credentials != null`）与 `ownModelReady` 并列，`blocker()` 放行；`MainActivity` 无板引导启动的放行条件同样接受 `maninaReady`。
+  - 说明：红米真机上官方 API 配在「自定义接口」槽位（`https://llm.manina.ai/v1`、`manina-act-1`），`provider=others` 的 `ownModelReady` 本来就为 true；以下各轮均为官方视觉模型结果。
+- **2026-12-24 列表轻滑翻页、历史词条误判筛选与「全部≡」装饰校验修复（提交 `633fdc3`、`232666b`；轨迹 `2a39df63` → `ad7be0c6` → `9d7f5a99` → `d4e65f71`）**：
+  - 根因 1（翻页过快）：预设模式列表滑动沿用 0.72→0.30 屏高行程与固件 step 120，一次 `SWIPE_UP` 滚动约 2 屏，且常连滑两次。
+  - 根因 2（历史词条误点被判为筛选开关）：全新搜索页点历史词条「北京攀岩」`(148,172)` 落入 `isFilterToggle` 的 `ALL_TAB` 矩形兜底区（x 15..260、y 75..200）→ 误判为已打开筛选面板 → 脚本在结果页乱点（点进群聊页）；该轮 `done` 后还把 `(148,172)` 提交为 `list.filter_toggle`（`trusted_runs=1`）、`filter.collapse=(98,124)`，可信坐标被污染 → 之后轮次 `takeScripted` 拿不到可信的 `filter_toggle`，模型低置信度进入 WAIT 循环。
+  - 根因 3（全部≡ 被列表装饰校验误拦）：历史词条确认搜索后 tracker 进入 `LIST`，随后脚本 `TAP 全部 ≡ 展开筛选面板`（可信坐标 `(95,124)`，位于 tabs 行 OCR 装饰区）被 12-23 的 `inListChrome` 校验拒绝 → 转 `recoverListChoice` 无结果 → wait。
+  - 修复：
+    - `Coords.swipePath(direction, gentle)` 新增轻滑行程（上/下 0.62→0.36，约 26% 屏高，与 `GENTLE_SWIPE_SHIFT_Y=260` 对齐）；`HidCommands.GENTLE_SWIPE_STEP` 120 → 64（固件 `AbsMouse.MIN_STEP` 下限，滑 0.26 屏约 1.06 s）；`BoardPhone` 增加 `gentleSwipe` 标记（`TaskService.boardPhone` 在预设有 pace 时传入），`Phone.swipe` 用轻滑路径。
+    - `ListVisitTracker.onSearching` 的 tap 处理：`isFilterToggle` 仅在已输入搜索词（`typedSearch`）或步骤文字含「全部/筛选/filter」时才算打开筛选面板；否则视为搜索历史/联想词确认搜索 → `screen = LIST`（`visitedSpots.clear()`）。
+    - 新增 `ListVisitTracker.wantsFilterToggle(a, stepText)`（`screen==LIST && hasFilterTask && !filtersApplied && isFilterToggle(...)`），`RunLoop` 的 `inListChrome` 校验对筛选未完成时的「全部≡」点击豁免，chips/卡片照旧拒绝。
+    - 单测：`gentleSwipePathIsShorter`、`tapOnSearchHistoryChipConfirmsSearchInsteadOfOpeningFilterPanel`、`wantsFilterToggleIsTrueOnlyForPendingFilterToggleTapsOnTheList`；`BoardTest` 更新 `GENTLE_SWIPE_STEP` 断言。
+  - 验证：`android/tools/verify.sh --offline` 通过（299 项单测全绿）。
+  - 真机（红米 M2102J2SC，官方视觉模型 `https://llm.manina.ai/v1` / `manina-act-1`）：
+    - `2a39df63`（旧滑动参数）`status=done`，54 步 / 262.5 s，5/5；抽帧估算一次 `SWIPE_UP` 滚动约 2 屏。
+    - `ad7be0c6`（轻滑 v1）`status=done`，50 步 / 233.9 s，5/5；仍连滑两次。
+    - `9d7f5a99`（轻滑 v1、全新起点）`status=done`，67 步 / 357.3 s，5/5：暴露历史词条误判（模型 `OPEN 小红书` 重来后跑通），并把 `list.filter_toggle=(148,172) runs=1`、`filter.collapse=(98,124) runs=1` 写入 `learned_coords.xml`（已在设备上手工恢复为 `95,124` / `762,703` `runs=14`）。
+    - `d4e65f71`（含两修复、全新起点）`status=done`，53 步 / 258.9 s，5/5：搜索图标 → 历史词条 → 脚本 `TAP 全部≡`（`llm_ms=0`）→ 5 筛选项 + 收齐全脚本 → 4 篇笔记脚本评论 → 第 42 步单次轻滑（`hid_ms≈2.47 s`）翻到下一屏 → 第 43 步模型点「搜索」重搜一次 → 第 5 篇评论完成；15 次模型调用共 57.7 s（最长 7.7 s）；`learned_coords.xml` 12 槽全部可信（`filter_toggle` runs=15、`collapse` runs=15、`send_attached=10`，`fails=0`）。
+    - 说明：`8d5eeca3`/`60fa8d7f` 因坐标污染/装饰校验拦截进入低置信度 WAIT 循环（已终止）；`ab68364d` 因官方 key 余额不足（HTTP 402 `key_balance`）按约定直接停止，充值后重跑 `d4e65f71`。
