@@ -2012,4 +2012,21 @@ class ListVisitTrackerTest {
             stepText = "3. Tap the '全部 ≡' button to open the filter panel")
         assertEquals(ListVisitTracker.Screen.FILTERING, tracker.screen)
     }
+
+    @Test fun sectionHeadingMentioningFilterDoesNotTurnHistoryChipTapIntoFilterPanel() {
+        val tracker = ListVisitTracker(
+            targetCount = 5,
+            commentPool = listOf("好"),
+            searchKeyword = "北京攀岩",
+            hasFilterTask = true,
+            filterChips = listOf(ListVisitTracker.FilterChip("排序依据", "最多点赞")),
+            scriptedFlow = true,
+        )
+        tracker.onAction(Action("tap", 928, 64), changed = true, stepText = "1. 搜索准备与筛选")
+        // Redmi c55c4d7c step 2: the plan heading 「1. 搜索准备与筛选」 mentions 筛选, but the tap is still the
+        // suggestion page's history chip 「北京攀岩」 at (150,170) — it runs the search, it is not the filter toggle.
+        tracker.onAction(Action("tap", 150, 170), changed = true, majorChange = true, stepText = "1. 搜索准备与筛选")
+        assertEquals(ListVisitTracker.Screen.LIST, tracker.screen)
+        assertFalse(tracker.isFilterPanelConfirmed)
+    }
 }
