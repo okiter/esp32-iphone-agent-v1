@@ -28,10 +28,11 @@ object TapText {
     private fun match(target: String, lines: List<TextLine>, w: Int, h: Int): Found {
         val want = norm(target)
         if (want.isEmpty() || w <= 0 || h <= 0) return Found.None
+        val keyboard = looksLikeKeyboard(lines, h)
         val exact = lines.filter { norm(it.text) == want }
         val hits = distinct(exact.ifEmpty { lines.filter { norm(it.text).contains(want) } })
         if (hits.isNotEmpty()) {
-            val spots = hits.map { spot(want, it, h, start = -1) }
+            val spots = hits.map { spot(want, it, h, start = -1, keyboard = keyboard) }
             return when (spots.size) {
                 1 -> spots[0]
                 else -> Found.Several(spots.take(4))
@@ -66,7 +67,7 @@ object TapText {
         val best = fuzzy.filter { it.second == minEdits }
         val spots = distinct(best.map { it.first }).map { line ->
             val start = best.first { it.first == line }.third
-            spot(want, line, h, start = start)
+            spot(want, line, h, start = start, keyboard = keyboard)
         }
         return when (spots.size) {
             1 -> spots[0]
@@ -99,7 +100,24 @@ object TapText {
         return kept
     }
 
-    private fun spot(want: String, line: TextLine, h: Int, start: Int): Found.At {
+    /**
+     * A soft keyboard is up (rows of single Latin letters or a qwerty row in the lower part of the frame). On
+     * ColorOS + Sogou (OPPO PAAM00, run d76ae0cb) the lower-half 搜索 key is the IME action key: the bottom-tab
+     * aim-up moved the tap 1.5 line heights up onto the ⌫ key, deleting one character on every tap.
+     */
+    private fun looksLikeKeyboard(lines: List<TextLine>, h: Int): Boolean {
+        var shortLatin = 0
+        for (l in lines) {
+            if (l.cy <= h * 0.45 || l.cy >= h * 0.995) continue
+            val t = norm(l.text)
+            if (t.isEmpty()) continue
+            if (t.contains("qwert") || t.contains("asdf") || t.contains("zxcv")) return true
+            if (t.length <= 2 && t.all { it in 'a'..'z' || it in '0'..'9' }) shortLatin++
+        }
+        return shortLatin >= 4
+    }
+
+    private fun spot(want: String, line: TextLine, h: Int, start: Int, keyboard: Boolean = false): Found.At {
         val text = norm(line.text)
         val len = text.codePointCount(0, text.length)
         val wantLen = want.codePointCount(0, want.length)
@@ -114,8 +132,8 @@ object TapText {
             }
         }
         var y = line.cy
-        // a tab's label under its icon at the screen's foot: the tap goes on the icon
-        if (y > TAB_BAR * h && len <= 4) y = maxOf(y - 1.5 * line.height, TAB_BAR * h)
+        // a tab's label under its icon at the screen's foot: the tap goes on the icon (not on a keyboard key)
+        if (!keyboard && y > TAB_BAR * h && len <= 4) y = maxOf(y - 1.5 * line.height, TAB_BAR * h)
         return Found.At(x, y)
     }
 

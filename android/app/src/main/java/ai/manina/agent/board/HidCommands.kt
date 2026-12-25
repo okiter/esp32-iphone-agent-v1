@@ -55,6 +55,8 @@ object HidCommands {
     fun type(text: String) = "type $text"
     fun key(combo: String) = "key $combo"
 
+    /** Select all in the focused field, so a paste replaces what was there (see [PASTE]). */
+    val SELECT_ALL = key("ctrl+a")
     /** Paste what the app put on the clipboard (non-ASCII text: Chinese, emoji). Firmware keys: `ctrl`, single chars. */
     val PASTE = key("ctrl+v")
     /** Deletes one character left of the cursor (used to trim a doubled paste). */

@@ -67,6 +67,11 @@ class BleBoard(private val context: Context, private val link: BoardLink, privat
             cm.setPrimaryClip(ClipData.newPlainText("Manina", text))
         }
         delay(150)
+        // Select all before pasting so a field that still holds old text is replaced, not appended to: on OPPO
+        // (ColorOS 10) the XHS search box opened with the previous query 「体育运动」 and the keyword paste made
+        // 「体育运动露营装备推荐」 (run 1d445098).
+        link.ok(HidCommands.SELECT_ALL)
+        delay(80)
         link.ok(HidCommands.PASTE)
     }
 

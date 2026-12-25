@@ -53,6 +53,7 @@ class BoardTest {
         assertEquals(40, HidCommands.gentleMovePace(0, 100000))
         assertEquals(listOf("key esc"), HidCommands.BACK)
         assertEquals(listOf("key cmd+enter"), HidCommands.HOME)
+        assertEquals("key ctrl+a", HidCommands.SELECT_ALL)
         assertEquals("key ctrl+v", HidCommands.PASTE)
         assertEquals(7, HidCommands.typedCount("err typed 7 of 16: budget"))
         assertNull(HidCommands.typedCount("err unknown command"))

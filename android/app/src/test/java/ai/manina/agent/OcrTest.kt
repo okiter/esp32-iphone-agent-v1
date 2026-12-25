@@ -91,6 +91,23 @@ class OcrTest {
         assertEquals(TapText.Found.None, TapText.find("搜索", listOf(line("推荐清单", 0, 200)), 540, 1000))
     }
 
+    @Test fun keepsSoftKeyboardSearchKeyTapAtKeyCenter() {
+        // OPPO PAAM00 (ColorOS 10 + Sogou, run d76ae0cb): the green 搜索 key sits at y≈955‰; the bottom-tab aim-up
+        // moved the OCR tap 1.5 line heights up onto the ⌫ key, deleting one character on every tap.
+        val kb = listOf(
+            line("qwertyuiop", 20, 820, 460, 30),
+            line("asdfghjkl", 40, 880, 420, 30),
+            line("zxcvbnm", 90, 940, 360, 30),
+            line("搜索", 460, 1070, 70, 40),
+        )
+        val at = TapText.find("搜索", kb, 540, 1140) as TapText.Found.At
+        assertEquals(495.0, at.x, 0.01)
+        assertEquals(1090.0, at.y, 0.01)
+        // Without a keyboard the bottom tab aim-up still applies to a short label at the screen's foot.
+        val tab = TapText.find("搜索", listOf(line("搜索", 460, 1070, 70, 40)), 540, 1140) as TapText.Found.At
+        assertEquals(1030.0, tab.y, 0.01)
+    }
+
     @Test fun mergesDuplicateOcrBoxesForOneControl() {
         // Xiaomi M2102J2SC: ML Kit reported the filter chip 「未看过」 twice on overlapping boxes at the same spot.
         val dup = TapText.find("未看过", listOf(line("未看过", 282, 636, 96, 36), line("未看过", 285, 639, 93, 33)), 540, 1170)
