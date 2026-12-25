@@ -200,3 +200,8 @@
   - `status=done`，55 步 / 254.9 s，答案「已完成 5/5 条笔记评论。」；13 次模型调用共 40.1 s（最长 4.4 s）；无 handBack、无重试。
   - 全脚本化路径：关键词「北京攀岩」（模型点历史词条 `(150,170)` 确认搜索）→ 按红米预设脚本点选「最多点赞 / 一周内 / 未看过 / 同城」+ 收起 → 5 次 `TYPE 固定评论话术`、5 次相册选图（照片标签 → 勾选第 1 张 → 完成 → 发送 → 返回，均 `llm_ms=0`）→ 1 次轻滑翻页。
   - `learned_coords.xml` 12 槽 `fails=0`，多数升至 6（`album_pos_1` 5、本轮未用到的 `图文` 保持 3），无降级。
+- **2026-12-25 合并回归修复：恢复 oss 明文 HTTP 配置（本地模型连接）**：
+  - 现象：红米切回本地模型 `http://192.168.31.26:8000/v1`（`manina-hd-local`）后提示 `Cleartext http traffic to 192.168.31.26 not permitted`。
+  - 根因：合并 `upstream/main` 时删除了仅 `oss` flavor 生效的 `android/app/src/oss/res/xml/network_security_config.xml`（`cleartextTrafficPermitted="true"`），回落到 `main` 的 `false` 配置。
+  - 修复：从 `e25c505` 恢复该文件；应用层 `LlmClient.isCleartextAllowed` 仍只放行 localhost / `.local` / RFC1918 / CGNAT 的 `http://`，公网必须 https；`play` flavor 不变。
+  - 验证：`android/tools/verify.sh --offline` 通过；aapt2 确认 APK 中 `cleartextTrafficPermitted=true`；部署到红米（0.2.38/vc45，保留数据）后设置页「测试连接」成功（请求 0.03 s / 服务端 0.03 s），无 cleartext 报错。
