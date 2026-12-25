@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="https://play.google.com/store/apps/details?id=ai.manina.agent"><img src="https://img.shields.io/badge/Google%20Play-Manina%20AI-111111?style=for-the-badge&logo=googleplay&logoColor=white" alt="Get it on Google Play"></a>
-  <a href="https://github.com/onehumanbeing/esp32-iphone-agent/releases/download/android-app-0.2.9/manina-ai-android-0.2.9-oss.apk"><img src="https://img.shields.io/badge/Download%20APK-0.2.9-111111?style=for-the-badge&logo=android&logoColor=white" alt="Download APK"></a><br>
+  <a href="https://github.com/onehumanbeing/esp32-iphone-agent/releases/download/android-app-0.2.19/manina-ai-android-0.2.19-oss.apk"><img src="https://img.shields.io/badge/Download%20APK-0.2.19-111111?style=for-the-badge&logo=android&logoColor=white" alt="Download APK"></a><br>
   <sub>Google Play build (Android 7.0+): built-in Manina AI Free, no key needed. Open-source APK (Android 6.0+): bring your own model provider's key (Settings › Model).</sub>
 </p>
 
@@ -60,7 +60,7 @@ Real phones with a real board, end to end (pair, then run tasks):
 
 ## Quick start
 
-1. Install **Manina AI** from **[Google Play](https://play.google.com/store/apps/details?id=ai.manina.agent)** (Android 7.0+, no key needed), or [download the open-source APK](https://github.com/onehumanbeing/esp32-iphone-agent/releases/download/android-app-0.2.9/manina-ai-android-0.2.9-oss.apk) (Android 6.0+, allow installing from your browser when Android asks), or build it yourself (see [Build](#build)).
+1. Install **Manina AI** from **[Google Play](https://play.google.com/store/apps/details?id=ai.manina.agent)** (Android 7.0+, no key needed), or [download the open-source APK](https://github.com/onehumanbeing/esp32-iphone-agent/releases/download/android-app-0.2.19/manina-ai-android-0.2.19-oss.apk) (Android 6.0+, allow installing from your browser when Android asks), or build it yourself (see [Build](#build)).
 2. Open it and read the disclosure: tap **Agree and continue**.
 3. **Settings › Model**: pick a provider and paste its key (the Play build needs none).
 4. **Settings › Board › Pair a board**: turn the board on near the phone, pick it in Android's list and confirm.
@@ -101,6 +101,10 @@ Play build until then. Keys and tokens are stored encrypted with an Android Keys
 5. **Xiaomi / Redmi / POCO**: MIUI blocks apps from opening other apps in the background. Tap the line on Home (or
    Settings › Apps › Manina AI › Other permissions) and turn on **Display pop-up windows while running in the background**,
    so Manina can open apps directly instead of looking for their icons.
+6. **Keyboard** (optional): Settings › Keyboard › **Turn on in Android settings**, then switch on **Manina keyboard**.
+   A task then types the exact text (any language, emoji) through it: Manina switches to it for that step, reads the
+   field back and switches to your keyboard again. It is never used in password fields. Without it the board types
+   letters, digits and common symbols. On MIUI it also needs the pop-up permission above.
 
 ## Everyday use
 
