@@ -190,3 +190,8 @@
   - 冲突或语义不兼容的 Android 文件一律保留本地版本：`MainActivity`、`Board`、`CursorFinder`、`HidCommands`、`Pointer`、`LlmBrain`、`Phone`、`RunLoop`、`TaskService`、`AppViewModel`、`HomeBanners`、`HomeScreen`、`ReviewScreen`、`values/values-zh strings`、`BoardTest`；`App`、`Trial`、`ScriptRun`、`TrialWire`、`Jev`、`LlmClient`、`ApiClient`、`SettingsScreen`、`RunLoopTest`、`TrialTest`、`CursorFinderTest`、`Miui.kt`、`AndroidManifest`、`androidTest` 亦恢复为本地兼容版本。
   - 上游新增、与本 fork 核心或约束冲突的子系统整体移除（含测试）：Manina 键盘（`keyboard/*`、`SettingsKeyboard`、`strings_keyboard*`、`xml/method` 及 Manifest IME 服务）、无障碍 ScreenCheck（`probe/ScreenProbe`、`ScreenCheckService`、`ui/ScreenCheck`、debug 探针与 oss Manifest）、输入安全/投递子系统（`Delivery`、`BackToModel`、`FieldCheck`、`ModelCalls`、`Safety`、`Reopen`、`Recovery`、`PlanInput`、`BackgroundStart`、`ForegroundApp`）、应用更新（`update/AppUpdates`、`StoreUpdates`、`Browser`）及其测试；上游更新提示文案中的「Manina AI」改为「新媒体获客助手」。
   - 验证：`android/tools/verify.sh --offline` 通过（329 项单测全绿；版本号随上游到 0.2.38/vc45）。
+- **2026-12-25 合并后新构建 OPPO 回归轮（轨迹 `8c8cd78e`）**：
+  - 部署：`android/tools/deploy.sh --offline -s 192.168.31.30:5555` 安装合并后构建 0.2.38/vc45（保留应用数据，官方接口配置与 `learned_coords.xml` 均在）。
+  - `status=done`，61 步 / 539.1 s，答案「已完成 5/5 条笔记评论。」；19 次模型调用共 58.7 s；无 handBack、无重试。
+  - 全脚本化路径：5 次 `TYPE 固定评论话术`（含 `Ctrl+A` 替换）、5 次相册选图（照片标签 → 勾选第 1 张 → 完成 → 发送 → 返回，均 `llm_ms=0`，无视频误选）、筛选面板 5 筛选项 + 收起、2 次轻滑翻页。
+  - `learned_coords.xml` 13 槽 `fails=0`：`list.filter_toggle`、`filter.collapse` 由 1→2（再 1 轮成功可回到 `trusted>=3`），其余 10 槽升至 7–8。
