@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
@@ -45,6 +46,8 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -99,6 +102,8 @@ fun ReviewScreen(vm: AppViewModel, run: SavedRun, a: ReviewActions) {
     var more by remember { mutableStateOf(false) }
     var showPlan by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var exportingVideo by remember { mutableStateOf(false) }
+    var videoExportFailed by remember { mutableStateOf(false) }
     var correcting by remember { mutableStateOf<Int?>(null) }
     val video = remember(run.id) { run.video }
     var showVideo by remember(run.id) { mutableStateOf(false) }
@@ -143,6 +148,18 @@ fun ReviewScreen(vm: AppViewModel, run: SavedRun, a: ReviewActions) {
                     MenuItem(stringResource(R.string.ri_export_trace), Icons.Filled.IosShare) {
                         more = false
                         scope.launch { runCatching { vm.exportTrace(run) }.onSuccess { shareFile(context, it, "application/zip") } }
+                    }
+                    if (video.isNotEmpty()) MenuItem(stringResource(R.string.ri_export_video), Icons.Filled.Movie) {
+                        more = false
+                        if (!exportingVideo) {
+                            exportingVideo = true
+                            scope.launch {
+                                val file = runCatching { vm.exportVideo(run) }.getOrNull()
+                                exportingVideo = false
+                                if (file != null) runCatching { shareFile(context, file, "video/mp4") }.onFailure { videoExportFailed = true }
+                                else videoExportFailed = true
+                            }
+                        }
                     }
                     if (run.plan.isNotBlank()) MenuItem(stringResource(R.string.show_plan), Icons.Filled.FormatListNumbered) { more = false; showPlan = true }
                     MenuItem(stringResource(R.string.ri_blur_screens), if (blur) Icons.Filled.VisibilityOff else Icons.Filled.Visibility) {
@@ -216,6 +233,20 @@ fun ReviewScreen(vm: AppViewModel, run: SavedRun, a: ReviewActions) {
         }
     }
     if (showPlan) PlanDialog(run.plan) { showPlan = false }
+    if (exportingVideo) AlertDialog(
+        onDismissRequest = {},
+        containerColor = p.surface,
+        titleContentColor = p.ink,
+        title = { Text(stringResource(R.string.ri_export_video), style = Type.headline) },
+        text = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+                CircularProgressIndicator(Modifier.size(20.dp), color = p.muted, strokeWidth = 2.dp)
+                Text(stringResource(R.string.rv_exporting_video), style = Type.subheadline, color = p.muted)
+            }
+        },
+        confirmButton = {},
+    )
+    if (videoExportFailed) MessageDialog(stringResource(R.string.ri_could_not_export), stringResource(R.string.rv_export_video_failed), { videoExportFailed = false })
     if (deleting) ConfirmDialog(stringResource(R.string.delete_run_confirm), stringResource(R.string.delete_run),
         onConfirm = { deleting = false; vm.pop(); vm.deleteRun(run.id) }, onCancel = { deleting = false })
     correcting?.let { i ->

@@ -10,6 +10,8 @@
     <string name="rv_steps">Steps</string>
     <string name="rv_video">Video</string>
     <string name="rv_no_video">No video for this run.</string>
+    <string name="rv_exporting_video">Exporting video…</string>
+    <string name="rv_export_video_failed">Couldn\'t export this run\'s video.</string>
     <string name="rv_back_5">Back 5 seconds</string>
     <string name="rv_forward_5">Forward 5 seconds</string>
     <string name="rv_export_run_data">Export run data</string>

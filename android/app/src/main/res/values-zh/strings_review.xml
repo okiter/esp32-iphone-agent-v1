@@ -9,6 +9,8 @@
     <string name="rv_steps">步骤</string>
     <string name="rv_video">视频</string>
     <string name="rv_no_video">这次运行没有录像。</string>
+    <string name="rv_exporting_video">正在导出视频…</string>
+    <string name="rv_export_video_failed">无法导出这次运行的视频。</string>
     <string name="rv_back_5">后退 5 秒</string>
     <string name="rv_forward_5">前进 5 秒</string>
     <string name="rv_export_run_data">导出运行数据</string>

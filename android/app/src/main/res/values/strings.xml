@@ -278,6 +278,7 @@
     <string name="ri_tap_to_show">Tap to show the screen</string>
     <string name="ri_blur_screens">Blur screens in reviews</string>
     <string name="ri_export_trace">Export trace</string>
+    <string name="ri_export_video">Export video</string>
     <string name="ri_result">Result</string>
     <string name="ri_copy">Copy</string>
     <string name="ri_copied">Copied</string>

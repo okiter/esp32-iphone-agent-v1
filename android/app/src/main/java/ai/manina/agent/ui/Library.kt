@@ -142,6 +142,13 @@ suspend fun AppViewModel.exportTrace(run: SavedRun): File = withContext(Dispatch
     out
 }
 
+/** One run's video frames as a playable .mp4 (Review › Export video). */
+suspend fun AppViewModel.exportVideo(run: SavedRun): File = withContext(Dispatchers.IO) {
+    val out = File(shareDir(app, "video"), "run-${run.id.take(8)}.mp4")
+    require(ai.manina.agent.service.RunVideoExport.export(run.video, out)) { "no video frames" }
+    out
+}
+
 /** Everything that identifies this setup. */
 private fun AppViewModel.redactor(): Redactor {
     val c = app.auth.credentials()
