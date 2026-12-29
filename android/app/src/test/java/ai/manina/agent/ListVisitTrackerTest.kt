@@ -1994,6 +1994,33 @@ class ListVisitTrackerTest {
         assertFalse(tracker.wantsFilterToggle(Action("tap", 250, 600), "打开笔记"))
     }
 
+    @Test fun blocksOpeningNotesFromPreviousKeywordTopicPageUntilTargetKeywordIsShown() {
+        val tracker = ListVisitTracker(
+            targetCount = 2,
+            commentPool = listOf("好"),
+            searchKeyword = "#上海爬山",
+            scriptedFlow = true,
+        )
+        // The phone is still on the previous run's topic page (#露营装备推荐), not the target keyword.
+        tracker.observeScreenTexts(listOf("搜索", "全部", "用户", "商品", "图片", "# 露营装备推荐", "第一篇笔记"))
+        val blockedTap = tracker.guard(Action("tap", 250, 500), "点击搜索结果中的第一篇笔记封面")
+        assertNotNull(blockedTap)
+        assertTrue(blockedTap!!.startsWith(ListVisitTracker.SEARCH_TARGET_PREFIX))
+        assertNotNull(tracker.guard(Action("tap", 250, 946), "点击底部 说点什么"))
+        // Search-entry taps and typing the target keyword are still allowed.
+        assertNull(tracker.guard(Action("tap", 922, 65), "点击右上角的搜索图标"))
+        assertNull(tracker.guard(Action("type", text = "#上海爬山"), "在搜索框输入「#上海爬山」"))
+        // A home-feed title mentioning the keyword without search chrome is not enough.
+        tracker.observeScreenTexts(listOf("关注", "发现", "#上海爬山", "露营装备推荐"))
+        assertNotNull(tracker.guard(Action("tap", 250, 500), "点击搜索结果中的第一篇笔记封面"))
+        // Nor is a long note title on the old results page that merely mentions the target keyword.
+        tracker.observeScreenTexts(listOf("搜索", "全部", "用户", "#上海爬山超详细攻略分享", "第一篇笔记"))
+        assertNotNull(tracker.guard(Action("tap", 250, 500), "点击搜索结果中的第一篇笔记封面"))
+        // Once the target keyword appears alongside search chrome, card taps are allowed again.
+        tracker.observeScreenTexts(listOf("搜索", "全部", "用户", "# 上海爬山", "第一篇笔记"))
+        assertNull(tracker.guard(Action("tap", 250, 500), "点击搜索结果中的第一篇笔记封面"))
+    }
+
     @Test fun tapOnSearchHistoryChipConfirmsSearchInsteadOfOpeningFilterPanel() {
         val tracker = ListVisitTracker(
             targetCount = 5,

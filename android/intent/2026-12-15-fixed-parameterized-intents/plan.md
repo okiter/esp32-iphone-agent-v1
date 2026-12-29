@@ -219,3 +219,9 @@
     5. 第 1 轮截图搜索历史中存在 `##露营装备推荐` 异常条目；本次两轮未复现、来源未确认，仅记录。
     6. 其余流程未发现异常：两轮 5 次发送/返回均正常，无 `changed=false` 卡顿步骤。
   - 清理：红米意图参数已恢复原配置（关键字 `露营装备推荐`、`topic_search=false`），测试运行记录保留在应用历史中；工作区未改代码。
+- **2026-12-29 修复旧话题页/旧列表沿用风险并真机验证（轨迹 `2cc7e960`）**：
+  - 根因：流程初始 `ListVisitTracker` 处于 `SEARCHING` 时未校验当前屏幕是否为目标关键字的结果页；`onSearching` 只要坐标落在卡片区就会直接进入笔记，且运行间不清理小红书页面。第 2 轮 `e485107e` 因此直接沿用上一轮 `#露营装备推荐` 页面跳过搜索；若随机关键词与旧页面不同，存在打开/评论旧关键词笔记的风险。
+  - 修复：`ListVisitTracker` 新增 `observeScreenTexts`，用紧凑行规范化 + `approxFind`（排除长标题误匹配）并叠加搜索页 chrome（含「搜索」及「全部/用户/商品/问点点」）判断当前屏是否已展示目标关键字；`guard` 在 `SEARCHING && !typedSearch && !keywordSeenOnScreen` 时拦截卡片/评论栏点击并返回 `SEARCH_TARGET_PREFIX`，要求先清空重搜目标关键字；`insist` 增加该前缀强化提示；`RunLoop.step` 每步传入 OCR 文本并将该前缀加入二次强调列表。新增单测 `blocksOpeningNotesFromPreviousKeywordTopicPageUntilTargetKeywordIsShown`。
+  - 验证：`android/tools/verify.sh --offline` 通过（320 项单测全绿，0 failures/errors/skipped）；红米 M2102J2SC 实机场景（小红书停在旧 `#露营装备推荐` 话题页，参数 `上海爬山,北京攀岩` + 话题开关开启）轨迹 `2cc7e960` 随机选中 `#上海爬山`：前 4 步依次为点搜索入口 → 点搜索框 → 输入 `#上海爬山` → 确认搜索，第 5 步才打开新结果卡片，未沿用旧话题列表，风险修复验证通过。
+  - 本轮结果（新问题只记录不改代码）：`status=needs`，22 步 / 424 s，`message=what Manina wants to tap isn't on the screen`；前 3 篇评论成功（第 7–19 步）；第 4 篇笔记（上海爬山｜4.8km爬到4800）作者设置了「仅作者关注的人可评论」、底部显示「暂不支持发评」，第 21 步等待（LLM 29.7 s）后第 22 步交还人工（LLM 41.7 s）。记录：当前未识别/自动跳过「仅作者关注的人可评论 / 暂不支持发评」类不可评论笔记，导致 `needs`；顺带观察到云端模型单步耗时最高约 41.7 s。
+  - 清理：红米意图参数已恢复原配置（关键字 `露营装备推荐`、`topic_search=false`），测试运行记录保留。

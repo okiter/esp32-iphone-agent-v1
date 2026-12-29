@@ -573,6 +573,7 @@ class RunLoop(
         takeRecords()
         val a = action
         val lines = clock.check { screenText(s) }
+        listTracker?.observeScreenTexts(lines)
         moveChanged = true
         if (last != null && a != null) {
             var changed = Shot.changed(last!!.gray, s.gray)
@@ -686,6 +687,7 @@ class RunLoop(
                     nextWhy.startsWith(ListVisitTracker.SAME_NOTE_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.STILL_IN_DETAIL_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.NEED_OPEN_COMMENT_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.SEARCH_TARGET_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.LIST_STALE_COMMENT_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.DUP_TYPE_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.ALBUM_REQUIRED_PREFIX) ||

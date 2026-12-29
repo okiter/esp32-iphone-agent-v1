@@ -66,6 +66,8 @@ class ListVisitTracker(
 
     private var coordScopeKey: String? = null
     private var typedSearch = false
+    /** True when OCR shows [searchKeyword] together with search-results chrome (search bar/tabs). */
+    private var keywordSeenOnScreen = false
     private var filtersApplied = false
     private var autoOpenFilterAttempted = false
     private val chipsDone = mutableSetOf<String>()
@@ -364,6 +366,28 @@ class ListVisitTracker(
      * Updates state after action [a] completes with [changed] / [majorChange], recording verified slot coordinates
      * and managing automatic demotion when a learned script shortcut stops working.
      */
+    /**
+     * Observes the current frame's OCR text so [guard] can tell whether the screen is really the
+     * search results/topic page for [searchKeyword] (not a stale page left by a previous keyword).
+     */
+    fun observeScreenTexts(lines: List<String>) {
+        if (searchKeyword.isBlank()) return
+        val want = norm(searchKeyword)
+        if (want.isEmpty()) return
+        fun shows(line: String): Boolean {
+            val n = norm(line)
+            if (n.isEmpty()) return false
+            // Search bar / topic heading lines are compact; a long note title merely mentioning the keyword is not
+            // proof that this is the target keyword's results page.
+            if (n.contains(want)) return n.length <= want.length + 2
+            return want.length >= 4 && n.length <= want.length + 3 && approxFind(n, want, maxEdits = 1) != null
+        }
+        val hasKeyword = lines.any(::shows)
+        val hasSearchChrome = lines.any { it.contains("搜索") } &&
+            lines.any { it.contains("全部") || it.contains("用户") || it.contains("商品") || it.contains("问点点") }
+        keywordSeenOnScreen = hasKeyword && hasSearchChrome
+    }
+
     fun onAction(
         a: Action,
         changed: Boolean,
@@ -981,6 +1005,20 @@ class ListVisitTracker(
             return null
         }
 
+        if (screen == Screen.SEARCHING && searchKeyword.isNotBlank() && !typedSearch && !keywordSeenOnScreen &&
+            next.action == "tap"
+        ) {
+            val x = next.x
+            val y = next.y
+            if (x != null && y != null &&
+                ((isCardSpot(x, y) && y > SEARCH_BAR_MAX_Y) || isBottomCommentBar(x, y, stepText))
+            ) {
+                return "${SEARCH_TARGET_PREFIX}The current screen is not the search results for「$searchKeyword」" +
+                    " (it may still show a previous keyword's topic or list). Do NOT open a note from it. " +
+                    "Tap the search bar, clear it, type「$searchKeyword」and confirm search first."
+            }
+        }
+
         if (screen == Screen.DETAIL && next.action == "type" && !openedCommentSheet && !commentedInCurrentDetail) {
             return "${NEED_OPEN_COMMENT_PREFIX}The comment input box is NOT open yet! " +
                 "Locate and tap the bottom '说点什么…' comment bar on the screenshot first, then reply TYPE."
@@ -1164,6 +1202,9 @@ class ListVisitTracker(
             "${SAME_NOTE_PREFIX}Do NOT comment twice on this note. Locate and tap the top-left '<' back arrow right now to exit to the list."
         previousReason.startsWith(STILL_IN_DETAIL_PREFIX) ->
             "${STILL_IN_DETAIL_PREFIX}Do NOT tap the note image. Locate and tap the top-left '<' back arrow right now to return to the list."
+        previousReason.startsWith(SEARCH_TARGET_PREFIX) ->
+            "${SEARCH_TARGET_PREFIX}Do NOT open notes from a previous keyword's page. " +
+            "Tap the search bar, clear it, type「$searchKeyword」and confirm search first."
         previousReason.startsWith(LIST_TYPE_PREFIX) ->
             "${LIST_TYPE_PREFIX}Do NOT reply TYPE on the list. Tap an unvisited note card below first."
         previousReason.startsWith(LIST_STALE_COMMENT_PREFIX) ->
@@ -1357,6 +1398,7 @@ class ListVisitTracker(
         const val ALBUM_FIRST_IMAGE_PREFIX = "Not done: not the first album image — "
         const val SAME_NOTE_PREFIX = "Not done: already commented on this note — "
         const val STILL_IN_DETAIL_PREFIX = "Not done: still inside the commented note — "
+        const val SEARCH_TARGET_PREFIX = "Not done: search keyword not confirmed — "
         const val LIST_TYPE_PREFIX = "Not done: comment typed on the list — "
         const val LIST_STALE_COMMENT_PREFIX = "Not done: comment step on the list — "
         const val NEED_OPEN_COMMENT_PREFIX = "Not done: comment input box not open — "
