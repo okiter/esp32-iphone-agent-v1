@@ -120,6 +120,8 @@ class RunLoop(
         const val OPEN_HELP = "open the app"
         /** Help reason when the model keeps answering DONE while a tracked preset's comment target is unreached. */
         const val PREMATURE_DONE_HELP = "评论目标还没完成，模型却反复要求结束"
+        /** Help reason when the model keeps answering DONE while target-customer replies are still pending. */
+        const val REPLY_DONE_HELP = "目标客户评论回复还没完成，模型却反复要求结束"
         /** Top share of the screen treated as the comment input box (below it: the IME candidate strip/keyboard). */
         private const val PASTE_BOX_BAND = 0.62
         /** Top share of the screen where the album picker's tab row (全部 / 视频 / 照片 / 实况图) sits. */
@@ -205,6 +207,8 @@ class RunLoop(
     private var consecutiveUnsureRetries = 0
     /** Steps in a row where the model's DONE was refused because the tracked comment target is not reached. */
     private var prematureDoneWaits = 0
+    /** Steps in a row where the model's DONE was refused because target-customer replies are still pending. */
+    private var replyDoneWaits = 0
     private var same = 0
     /** Clock lines (ClockLine.kt) already set in this run. */
     private val clockLines = mutableSetOf<String>()
@@ -384,7 +388,10 @@ class RunLoop(
     }
 
     private fun record(a: Action, stepHint: String = "", fromScript: Boolean = false, scriptSlot: String? = null) {
-        if (a.action != "wait") prematureDoneWaits = 0
+        if (a.action != "wait") {
+            prematureDoneWaits = 0
+            replyDoneWaits = 0
+        }
         action = a
         actionStepText = stepHint
         actionFromScript = fromScript
@@ -572,8 +579,9 @@ class RunLoop(
         trace(n, s)
         takeRecords()
         val a = action
-        val lines = clock.check { screenText(s) }
-        listTracker?.observeScreenTexts(lines)
+        val rawLines = clock.check { screenLines(s) }
+        val lines = rawLines.map { it.text }
+        listTracker?.observeScreenLines(rawLines, s.width, s.height)
         moveChanged = true
         if (last != null && a != null) {
             var changed = Shot.changed(last!!.gray, s.gray)
@@ -628,6 +636,9 @@ class RunLoop(
         pendingScriptSlot = null
         albumPhotoTabStep(s)?.let { return actOn(n, s, it) }
         albumPickCheckStep(s, lines)?.let { return actOn(n, s, it) }
+        listTracker?.consumeReplyFailure()?.let { return handBack(it) }
+        replyCustomerStep(rawLines)?.let { return actOn(n, s, it) }
+        unavailableNoteStep(s, lines)?.let { return actOn(n, s, it) }
         listTracker?.takeScripted()?.let { sc -> return actOn(n, s, scriptedResult(sc, s)) }
         dynamicFilterStep(s)?.let { return actOn(n, s, it) }
         aiSummaryStep(s)?.let { return actOn(n, s, it) }
@@ -699,6 +710,9 @@ class RunLoop(
                     nextWhy.startsWith(ListVisitTracker.FILTER_OPEN_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.NEED_TYPE_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.LIST_TOP_TAB_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.REPLY_PENDING_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.REPLY_TYPED_PREFIX) ||
+                    nextWhy.startsWith(ListVisitTracker.REPLY_NEED_TYPE_PREFIX) ||
                     nextWhy.startsWith(ListVisitTracker.NO_REOPEN_PREFIX) ->
                     listTracker?.insist(nextWhy)
                 else -> null
@@ -1057,6 +1071,82 @@ class RunLoop(
     }
 
     /**
+     * A note whose author disallows comments (「暂不支持发评」/「仅作者关注的人可评论」) or an unavailable note/profile
+     * redirect: skip it without commenting and tap the learned/OCR '<' back arrow to return to the list. Only runs on
+     * a fresh note detail with no normal comment prompt, so a regular note is never skipped.
+     */
+    private suspend fun unavailableNoteStep(s: Shot, lines: List<String>): ActResult? {
+        val tracker = listTracker ?: return null
+        if (!tracker.isFreshNoteDetail) return null
+        val reason = tracker.unavailableNoteReason(lines) ?: return null
+        // Generic author-profile markers (粉丝/获赞) need no normal comment prompt; explicit dead/restricted markers win.
+        if (reason == "作者主页" && tracker.hasCommentPrompt(lines)) return null
+        val backPos = resolveDynamicTap(s, LearnedCoordStore.Slots.DETAIL_BACK, listOf("<", "‹", "返回")) ?: return null
+        history += "This note cannot be commented ($reason). Skip it without commenting and tap '<' to return to the results list."
+        tracker.noteDetailBackGuardTriggered()
+        return ActResult("TAP", 1.0, "script", ListVisitTracker.SKIP_NOTE_HINT, null, backPos, 1.0, null)
+    }
+
+    /**
+     * Drives the target-customer reply sub-flow while the comment section is being browsed: auto-swipes when
+     * no target comment is on the current screen, and taps the OCR-found reply entry beside a matched comment.
+     * Falls back to the vision model when OCR cannot place the reply entry. Never hardcodes coordinates.
+     */
+    private fun replyCustomerStep(rawLines: List<TextLine>): ActResult? {
+        val t = listTracker ?: return null
+        if (!t.replyCustomers || t.replyStage != ListVisitTracker.ReplyStage.BROWSING) return null
+        t.replyStopReason()?.let { reason ->
+            t.finishReplyBrowsing(reason)
+            history += "Target-customer reply browsing finished: $reason."
+            return null
+        }
+        val target = t.targetComment
+        if (target != null) {
+            val targetLine = rawLines.firstOrNull { it.text.trim() == target }
+                ?: rawLines.firstOrNull { it.text.contains(target) }
+                ?: return null
+            val h = targetLine.height.coerceAtLeast(20)
+            val link = rawLines
+                .filter { it !== targetLine }
+                .mapNotNull { line -> replyEntryPoint(line)?.let { point -> line to point } }
+                .filter { (line, _) -> line.cy >= targetLine.cy - h && line.cy <= targetLine.bottom + h * 4 }
+                .minByOrNull { (line, _) -> kotlin.math.abs(line.cy - targetLine.bottom) }
+            if (link != null) {
+                history += "Tapping the reply entry beside target-customer comment「$target」."
+                return ActResult(
+                    "TAP", 1.0, "script", "TAP 回复目标客户评论「$target」", null,
+                    link.second, 1.0, null,
+                )
+            }
+            return null
+        }
+        return ActResult(
+            "SWIPE_UP", 1.0, "script", ListVisitTracker.REPLY_SWIPE_HINT,
+            null, null, 1.0, null,
+        )
+    }
+
+    /**
+     * Point on the 「回复」 link of a comment meta row such as 「刚刚 四川 回复」, 「3天前 澳大利亚 回复」
+     * or a standalone 「回复」. ML Kit usually merges the time/region with the link; tapping the line centre
+     * would hit the time text, so aim at the 回复 substring's share of the line width. Nested-reply counters
+     * like 「展开 6 条回复」 are not reply entries.
+     */
+    private fun replyEntryPoint(line: TextLine): Pair<Double, Double>? {
+        val text = line.text.trim()
+        if (text.isEmpty()) return null
+        if (text.contains("条回复") || text.contains("展开")) return null
+        val idx = text.lastIndexOf("回复")
+        if (idx < 0) return null
+        if (!text.substring(idx + 2).isBlank()) return null
+        if (text.length <= 2) return line.cx to line.cy
+        val w = (line.right - line.left).toDouble()
+        val start = line.left + w * idx / text.length
+        val end = line.left + w * (idx + 2) / text.length
+        return (start + end) / 2.0 to line.cy
+    }
+
+    /**
      * Tap point for a pending search filter chip: trusted learned spot, else on-device OCR. When OCR reads the
      * label in several places in one row (Redmi M2102J2SC read 「已看过」 as 「未看过」), the known option order of
      * that row picks the right one instead of giving up and asking the model. Never hardcoded.
@@ -1197,7 +1287,11 @@ class RunLoop(
         is ListVisitTracker.Scripted.Type -> {
             scriptedTypeText = sc.text
             pendingScriptSlot = null
-            ActResult("TYPE", 1.0, "script", "TYPE 固定评论话术", null, null, null, null)
+            ActResult(
+                "TYPE", 1.0, "script",
+                if (sc.reply) "TYPE 固定回复话术" else "TYPE 固定评论话术",
+                null, null, null, null,
+            )
         }
         is ListVisitTracker.Scripted.Done -> {
             pendingScriptSlot = null
@@ -1230,10 +1324,10 @@ class RunLoop(
         return PingPong.REASON
     }
 
-    /** The screen's text when the run reads text (OCR), else none: for RateLimit and Feed. */
-    private suspend fun screenText(s: Shot): List<String> {
+    /** The screen's OCR lines (with boxes) when the run reads text, else none: for RateLimit, Feed and replies. */
+    private suspend fun screenLines(s: Shot): List<TextLine> {
         val r = ocrRunner ?: return emptyList()
-        return try { r.lines(s).map { it.text } } catch (e: CancellationException) { throw e } catch (e: Exception) { emptyList() }
+        return try { r.lines(s) } catch (e: CancellationException) { throw e } catch (e: Exception) { emptyList() }
     }
 
     /** The app on screen says it limits how often this can be done: the person decides; unattended, it stops (iOS RateLimit). */
@@ -1573,6 +1667,15 @@ class RunLoop(
         // run back to the person instead of reporting a false "done".
         listTracker?.guardDone()?.let { why ->
             history += why
+            if (why.startsWith(ListVisitTracker.REPLY_PENDING_PREFIX)) {
+                replyDoneWaits++
+                if (replyDoneWaits >= 2) {
+                    replyDoneWaits = 0
+                    return handBack(REPLY_DONE_HELP)
+                }
+                record(Action("wait"), "目标客户回复未完成不结束", false, null)
+                return true
+            }
             prematureDoneWaits++
             if (prematureDoneWaits >= 2) {
                 prematureDoneWaits = 0

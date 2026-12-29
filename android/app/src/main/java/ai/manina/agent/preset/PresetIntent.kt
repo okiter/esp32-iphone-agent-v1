@@ -60,13 +60,19 @@ data class ParamSpec(
     val group: String = "",
     val visibleWhenKey: String? = null,
     val visibleWhenValue: String? = null,
+    /** Optional second visibility condition, ANDed with the first (e.g. reply switch on AND mode=fixed). */
+    val visibleWhenKey2: String? = null,
+    val visibleWhenValue2: String? = null,
     val uiStyle: String = "",
 ) {
     fun label(zh: Boolean): String = if (zh) labelZh else labelEn
     fun hint(zh: Boolean): String = if (zh) hintZh else hintEn
 
-    fun isVisible(values: Map<String, String>): Boolean =
-        visibleWhenKey == null || (values[visibleWhenKey] ?: "") == (visibleWhenValue ?: "")
+    fun isVisible(values: Map<String, String>): Boolean {
+        val first = visibleWhenKey == null || (values[visibleWhenKey] ?: "") == (visibleWhenValue ?: "")
+        val second = visibleWhenKey2 == null || (values[visibleWhenKey2] ?: "") == (visibleWhenValue2 ?: "")
+        return first && second
+    }
 
     fun toJson(): JSONObject = JSONObject()
         .put("key", key)
@@ -83,6 +89,8 @@ data class ParamSpec(
         .put("group", group)
         .put("visibleWhenKey", visibleWhenKey)
         .put("visibleWhenValue", visibleWhenValue)
+        .put("visibleWhenKey2", visibleWhenKey2)
+        .put("visibleWhenValue2", visibleWhenValue2)
         .put("uiStyle", uiStyle)
 
     companion object {
@@ -105,6 +113,8 @@ data class ParamSpec(
                 group = o.optString("group"),
                 visibleWhenKey = optStr("visibleWhenKey"),
                 visibleWhenValue = optStr("visibleWhenValue"),
+                visibleWhenKey2 = optStr("visibleWhenKey2"),
+                visibleWhenValue2 = optStr("visibleWhenValue2"),
                 uiStyle = o.optString("uiStyle"),
             )
         }

@@ -37,9 +37,21 @@ class ListVisitTracker(
     val coordIntentKey: String = "",
     /** Expected vertical shift (in 0..1000 screen units) of one `SWIPE_UP` / `SWIPE_DOWN` on the list screen. */
     val swipeShiftY: Int = DEFAULT_SWIPE_SHIFT_Y,
+    /** Optional comment-section target-customer reply sub-flow (after a successful main comment). */
+    val replyCustomers: Boolean = false,
+    val replyInclude: List<String> = emptyList(),
+    val replyExclude: List<String> = emptyList(),
+    val replyMode: String = "fixed",
+    val replyPool: List<String> = emptyList(),
+    val replyAiPrompt: String = "",
+    /** Max target-customer replies per note; 0 means unlimited. */
+    val replyMaxPerNote: Int = 1,
+    /** Max comment screens to browse per note; 0 means unlimited. */
+    val replyMaxScreens: Int = 3,
 ) {
     enum class Screen { SEARCHING, LIST, FILTERING, DETAIL }
     enum class AlbumState { NONE, PICKING_IMAGE, ATTACHED }
+    enum class ReplyStage { NONE, OPEN_COMMENTS, BROWSING, COMPOSING, FINISHING }
 
     /** Purely semantic filter option inside the XHS 「全部 ≡」 panel (no hardcoded coordinates). */
     data class FilterChip(val dim: String, val label: String) {
@@ -50,7 +62,7 @@ class ListVisitTracker(
     /** A deterministic next action the loop performs without asking the model. */
     sealed interface Scripted {
         data class Tap(val x: Int, val y: Int, val label: String, val slot: String? = null) : Scripted
-        data class Type(val text: String) : Scripted
+        data class Type(val text: String, val reply: Boolean = false) : Scripted
         data class Done(val answer: String) : Scripted
     }
 
@@ -79,6 +91,27 @@ class ListVisitTracker(
     private var detailBackWarned = false
     private var commentSent = false
     private var openedVideoCommentDrawer = false
+
+    // Reply-to-target-customers sub-flow state (activated after the main comment is sent successfully).
+    private var replyStarted = false
+    var replyStage: ReplyStage = ReplyStage.NONE
+        private set
+    private var replySheetOpen = false
+    private var replyTyped = false
+    private var replySendTaps = 0
+    private var replyScreensViewed = 0
+    private var commentSectionVisible = false
+    private var replyBottomReached = false
+    private var replyEndReason = ""
+    private var currentTargetComment: String? = null
+    private var currentReplyText = ""
+    private var totalReplies = 0
+    private var repliesThisNote = 0
+    private val repliedComments = mutableListOf<String>()
+    private var lastObservedLines: List<String> = emptyList()
+    private var lastObservedTextLines: List<TextLine> = emptyList()
+    private var observedWidth: Int = 0
+    private var replyFailure: String? = null
     private var stalledAction: Action? = null
     private var stalledRepeats = 0
     private var scriptFocusRetrySlot: String? = null
@@ -110,7 +143,18 @@ class ListVisitTracker(
     val completedComments: List<String> get() = comments.toList()
     val completedCount: Int get() = comments.size
     val isTargetReached: Boolean get() = targetCount > 0 && completedCount >= targetCount
-    val isCommentSheetOpen: Boolean get() = openedCommentSheet
+    val isCommentSheetOpen: Boolean get() = openedCommentSheet || replySheetOpen
+    val isReplyFlowStarted: Boolean get() = replyStarted
+    val isReplyFlowPending: Boolean get() =
+        replyStarted && replyStage != ReplyStage.NONE && replyStage != ReplyStage.FINISHING
+    val isReplySheetOpen: Boolean get() = replySheetOpen
+    val isCommentSectionVisible: Boolean get() = commentSectionVisible
+    val repliesInRun: Int get() = totalReplies
+    val repliesForNote: Int get() = repliesThisNote
+    val replyScreens: Int get() = replyScreensViewed
+    val targetComment: String? get() = currentTargetComment
+    val repliedCommentTexts: List<String> get() = repliedComments.toList()
+    val replyEnd: String get() = replyEndReason
     /** True while the album picker is open and no thumbnail is picked yet. */
     val isAlbumPickingUnpicked: Boolean
         get() = screen == Screen.DETAIL && albumState == AlbumState.PICKING_IMAGE && !albumChecked
@@ -183,7 +227,26 @@ class ListVisitTracker(
                 }
             }
             Screen.DETAIL -> {
+                if (replyStarted && replyStage != ReplyStage.NONE && replyStage != ReplyStage.FINISHING) {
+                    if (replyStage == ReplyStage.COMPOSING && replySheetOpen) {
+                        if (!replyTyped && replyMode != "ai") {
+                            return nextReply()?.let { Scripted.Type(it, reply = true) }
+                        }
+                        if (replyTyped) {
+                            return trustedSpot(LearnedCoordStore.Slots.SEND_TEXT)?.let {
+                                Scripted.Tap(
+                                    it.x,
+                                    it.y,
+                                    "红色发送按钮（回复）",
+                                    slot = LearnedCoordStore.Slots.SEND_TEXT,
+                                )
+                            }
+                        }
+                    }
+                    return null
+                }
                 if (commentSent) {
+                    if (replyStarted && replyStage == ReplyStage.FINISHING && commentSectionVisible) return null
                     return trustedSpot(LearnedCoordStore.Slots.DETAIL_BACK)?.let {
                         Scripted.Tap(it.x, it.y, "左上角 < 返回列表", slot = LearnedCoordStore.Slots.DETAIL_BACK)
                     }
@@ -239,6 +302,10 @@ class ListVisitTracker(
     /** Next rotated comment template to use for the upcoming note, or null if no pool exists. */
     fun nextComment(): String? =
         if (commentPool.isEmpty()) null else commentPool[completedCount % commentPool.size]
+
+    /** Next rotated reply template for a target-customer comment, or null if no pool exists. */
+    fun nextReply(): String? =
+        if (replyPool.isEmpty()) null else replyPool[totalReplies % replyPool.size]
 
     fun shouldAutoOpenFilters(): Boolean =
         screen == Screen.LIST && hasFilterTask && !filtersApplied && visitedSpots.isEmpty() && !autoOpenFilterAttempted
@@ -328,6 +395,10 @@ class ListVisitTracker(
         return null
     }
 
+    /** True when OCR shows the normal comment bar/prompt, i.e. the note is commentable rather than redirect/profile. */
+    fun hasCommentPrompt(lines: List<String>): Boolean =
+        lines.any { line -> NOTE_DETAIL_MARKERS.any { line.contains(it) } }
+
     /**
      * Blocks a plan OCR tap that would undo already-applied search filters (e.g. a stale `tap "全部"` line the model
      * echoed with WAIT after the panel was collapsed), so the loop re-asks the model instead of reopening the panel.
@@ -360,17 +431,31 @@ class ListVisitTracker(
     private fun stateSnapshot(): String =
         "$screen|$albumState|$panelConfirmed|${chipsDone.size}|$albumChecked|$openedCommentSheet|" +
             "$commentedInCurrentDetail|$commentSent|$openedVideoCommentDrawer|$completedCount|$pageScrolls|${visitedSpots.size}|" +
-            "$pendingSearchConfirmSpot|$pendingFilterToggleSpot"
+            "$pendingSearchConfirmSpot|$pendingFilterToggleSpot|$replyStage|$replySheetOpen|$replyTyped|" +
+            "$repliesThisNote|${repliedComments.size}|$currentTargetComment|$replyScreensViewed|$commentSectionVisible|$replyBottomReached"
 
-    /**
-     * Updates state after action [a] completes with [changed] / [majorChange], recording verified slot coordinates
-     * and managing automatic demotion when a learned script shortcut stops working.
-     */
     /**
      * Observes the current frame's OCR text so [guard] can tell whether the screen is really the
      * search results/topic page for [searchKeyword] (not a stale page left by a previous keyword).
      */
     fun observeScreenTexts(lines: List<String>) {
+        observeKeywordTexts(lines)
+        lastObservedLines = lines
+        lastObservedTextLines = emptyList()
+        observeReplyScreen(lines, emptyList())
+    }
+
+    /** Geometry-aware observation used by RunLoop so author-badge and indentation checks can use OCR boxes. */
+    fun observeScreenLines(lines: List<TextLine>, width: Int = 0, height: Int = 0) {
+        if (width > 0 && height > 0) observedWidth = width
+        val texts = lines.map { it.text }
+        observeKeywordTexts(texts)
+        lastObservedLines = texts
+        lastObservedTextLines = lines
+        observeReplyScreen(texts, lines)
+    }
+
+    private fun observeKeywordTexts(lines: List<String>) {
         if (searchKeyword.isBlank()) return
         val want = norm(searchKeyword)
         if (want.isEmpty()) return
@@ -386,6 +471,241 @@ class ListVisitTracker(
         val hasSearchChrome = lines.any { it.contains("搜索") } &&
             lines.any { it.contains("全部") || it.contains("用户") || it.contains("商品") || it.contains("问点点") }
         keywordSeenOnScreen = hasKeyword && hasSearchChrome
+    }
+
+    private fun observeReplyScreen(lines: List<String>, geom: List<TextLine>) {
+        if (!replyStarted) return
+        val hasReplyInput = looksLikeReplyInput(lines)
+        val hasCommentSection = looksLikeCommentSection(lines)
+        when (replyStage) {
+            ReplyStage.OPEN_COMMENTS -> {
+                if (hasCommentSection && !hasReplyInput) {
+                    commentSectionVisible = true
+                    replyStage = ReplyStage.BROWSING
+                    if (replyScreensViewed == 0) replyScreensViewed = 1
+                    refreshReplyCandidates(geom)
+                    noteReplyBottom(lines)
+                }
+            }
+            ReplyStage.BROWSING -> {
+                if (hasReplyInput) {
+                    replySheetOpen = true
+                    replyStage = ReplyStage.COMPOSING
+                    replyTyped = false
+                    replySendTaps = 0
+                } else {
+                    if (hasCommentSection) commentSectionVisible = true
+                    refreshReplyCandidates(geom)
+                    noteReplyBottom(lines)
+                }
+            }
+            ReplyStage.COMPOSING -> {
+                if (hasCommentSection) commentSectionVisible = true
+            }
+            ReplyStage.FINISHING -> {
+                commentSectionVisible = hasCommentSection && !hasReplyInput
+            }
+            ReplyStage.NONE -> Unit
+        }
+    }
+
+    private fun startReplyFlowIfEnabled() {
+        if (!replyCustomers) return
+        replyStarted = true
+        replyStage = ReplyStage.OPEN_COMMENTS
+        replySheetOpen = false
+        replyTyped = false
+        replySendTaps = 0
+        replyScreensViewed = 0
+        commentSectionVisible = false
+        replyBottomReached = false
+        replyEndReason = ""
+        currentTargetComment = null
+        currentReplyText = ""
+        repliesThisNote = 0
+        repliedComments.clear()
+        replyFailure = null
+    }
+
+    private fun resetReplyState() {
+        replyStarted = false
+        replyStage = ReplyStage.NONE
+        replySheetOpen = false
+        replyTyped = false
+        replySendTaps = 0
+        replyScreensViewed = 0
+        commentSectionVisible = false
+        replyBottomReached = false
+        replyEndReason = ""
+        currentTargetComment = null
+        currentReplyText = ""
+        repliesThisNote = 0
+        repliedComments.clear()
+        replyFailure = null
+        lastObservedLines = emptyList()
+        lastObservedTextLines = emptyList()
+    }
+
+    /** Ends the browsing phase and lets the model close the comment section and return to the list. */
+    fun finishReplyBrowsing(reason: String = "回复阶段结束") {
+        if (!replyStarted) return
+        if (replyStage == ReplyStage.OPEN_COMMENTS || replyStage == ReplyStage.BROWSING ||
+            replyStage == ReplyStage.COMPOSING
+        ) {
+            replyStage = ReplyStage.FINISHING
+            replyEndReason = reason
+            currentTargetComment = null
+        }
+    }
+
+    /**
+     * Why the reply browsing loop should stop now, or null when it should keep browsing /
+     * reply to [currentTargetComment]. A target on the current screen is always handled first
+     * (so maxScreens=1 still replies on the single screen it is allowed to view).
+     */
+    fun replyStopReason(): String? {
+        if (!replyStarted || replyStage != ReplyStage.BROWSING || replySheetOpen) return null
+        if (replyMaxPerNote > 0 && repliesThisNote >= replyMaxPerNote) return "达到每篇最多回复条数"
+        if (currentTargetComment != null) return null
+        if (replyMaxScreens > 0 && replyScreensViewed >= replyMaxScreens) return "达到最多浏览评论屏数"
+        if (replyBottomReached) return "已到评论区底部或无可回复评论"
+        return null
+    }
+
+    fun consumeReplyFailure(): String? {
+        val failure = replyFailure ?: return null
+        replyFailure = null
+        return failure
+    }
+
+    private fun completeReplySent() {
+        val target = currentTargetComment
+        if (replyTyped) {
+            if (target != null) repliedComments += target
+            totalReplies += 1
+            repliesThisNote += 1
+        }
+        replySheetOpen = false
+        replyTyped = false
+        replySendTaps = 0
+        currentReplyText = ""
+        currentTargetComment = null
+        if (replyMaxPerNote > 0 && repliesThisNote >= replyMaxPerNote) {
+            replyStage = ReplyStage.FINISHING
+            replyEndReason = "达到每篇最多回复条数"
+            commentSectionVisible = looksLikeCommentSection(lastObservedLines)
+        } else {
+            replyStage = ReplyStage.BROWSING
+            commentSectionVisible = looksLikeCommentSection(lastObservedLines) || commentSectionVisible
+            refreshReplyCandidates(lastObservedTextLines)
+            noteReplyBottom(lastObservedLines)
+        }
+    }
+
+    private fun refreshReplyCandidates(geom: List<TextLine>) {
+        if (replyStage != ReplyStage.BROWSING) return
+        if (replyMaxPerNote > 0 && repliesThisNote >= replyMaxPerNote) {
+            currentTargetComment = null
+            return
+        }
+        val texts = if (geom.isNotEmpty()) geom.map { it.text } else lastObservedLines
+        val authorBadges = geom.filter { isAuthorBadgeText(it.text) }
+        val found = mutableListOf<String>()
+        texts.forEachIndexed { idx, raw ->
+            val text = raw.trim()
+            if (!isTargetCustomerComment(text)) return@forEachIndexed
+            if (isOwnPostedComment(text)) return@forEachIndexed
+            if (geom.isNotEmpty() && idx < geom.size) {
+                val tl = geom[idx]
+                if (isAuthorBadgeText(tl.text) || isAuthorCommentLine(tl, authorBadges)) return@forEachIndexed
+                // Nested replies are indented past the top-level comment column; requirement only replies top-level.
+                if (observedWidth > 0 && tl.left > observedWidth * NESTED_COMMENT_LEFT_FRACTION) return@forEachIndexed
+            } else {
+                val previous = texts.getOrNull(idx - 1)?.trim()
+                if (previous != null && isAuthorBadgeText(previous)) return@forEachIndexed
+            }
+            if (repliedComments.any { norm(it) == norm(text) }) return@forEachIndexed
+            if (found.none { norm(it) == norm(text) }) found += text
+        }
+        currentTargetComment = found.firstOrNull()
+    }
+
+    private fun isOwnPostedComment(text: String): Boolean {
+        val n = norm(text)
+        if (n.isEmpty()) return false
+        return comments.any { c ->
+            val cn = norm(c)
+            cn == n || (n.length >= 4 && cn.length >= 4 && approxFind(n, cn, maxEdits = 1) != null)
+        }
+    }
+
+    private fun isTargetCustomerComment(text: String): Boolean {
+        if (text.isEmpty()) return false
+        if (text in COMMENT_UI_EXACT_LABELS) return false
+        if (COMMENT_UI_MARKERS.any { text.contains(it) }) return false
+        if (!hasSubstantiveText(text)) return false
+        val lower = text.lowercase()
+        if (replyInclude.none { lower.contains(it.lowercase()) }) return false
+        if (replyExclude.any { lower.contains(it.lowercase()) }) return false
+        return true
+    }
+
+    private fun hasSubstantiveText(raw: String): Boolean {
+        val withoutMentions = MENTION_REGEX.replace(raw, " ")
+        return withoutMentions.codePoints().anyMatch { Character.isLetterOrDigit(it) }
+    }
+
+    private fun isAuthorBadgeText(raw: String): Boolean {
+        val t = raw.trim()
+        return t == "作者" || norm(t) == "作者"
+    }
+
+    private fun isAuthorCommentLine(tl: TextLine, badges: List<TextLine>): Boolean {
+        if (isAuthorBadgeText(tl.text)) return true
+        if (badges.isEmpty()) return false
+        val h = tl.height.coerceAtLeast(20)
+        return badges.any { b ->
+            b !== tl && b.cy >= tl.top - h * 3.2 && b.cy <= tl.top + h * 0.4
+        }
+    }
+
+    private fun looksLikeReplyInput(lines: List<String>): Boolean {
+        if (lines.isEmpty()) return false
+        if (REPLY_INPUT_REGEX.containsMatchIn(lines.joinToString(" "))) return true
+        // Some layouts drop the 「回复 @昵称」 placeholder after focusing; the copy/send toolbar plus a reply
+        // label still identifies the reply input sheet.
+        val hasSend = lines.any { it.trim() == "发送" || it.trim().equals("send", ignoreCase = true) }
+        return hasSend && lines.any { it.contains("回复") || it.contains("reply", ignoreCase = true) }
+    }
+
+    private fun looksLikeCommentSection(lines: List<String>): Boolean {
+        if (lines.isEmpty()) return false
+        if (looksLikeReplyInput(lines)) return false
+        val joined = lines.joinToString(" ")
+        if (COMMENT_SECTION_MARKERS.any { joined.contains(it) }) return true
+        val replyButtons = lines.count { isReplyLinkText(it) }
+        if (replyButtons >= 1 && lines.any { it.contains("评论") || it.contains("说点什么") }) return true
+        return replyButtons >= 2
+    }
+
+    private fun isReplyLinkText(raw: String): Boolean {
+        val t = raw.trim()
+        val n = norm(t)
+        return t == "回复" || n == "回复" || n == "reply"
+    }
+
+    private fun noteReplyBottom(lines: List<String>) {
+        if (lines.isEmpty()) return
+        val joined = lines.joinToString(" ")
+        if (REPLY_BOTTOM_MARKERS.any { joined.contains(it) }) replyBottomReached = true
+    }
+
+    private fun isReplySendTap(x: Int, y: Int, stepText: String, scriptSlot: String?): Boolean {
+        if (scriptSlot == LearnedCoordStore.Slots.SEND_TEXT) return true
+        val hint = shortStepHint(stepText)
+        if (nearTrusted(LearnedCoordStore.Slots.SEND_TEXT, x, y)) return true
+        if (hint.containsAny("发送", "send") && x >= 600 && y in 200..950) return true
+        return replyTyped && isSendButton(x, y, stepText)
     }
 
     fun onAction(
@@ -674,6 +994,14 @@ class ListVisitTracker(
             "type" -> {
                 val t = a.text.trim()
                 if (t.isEmpty()) return
+                if (replyStarted && replyStage == ReplyStage.COMPOSING) {
+                    if (!replyTyped) {
+                        replyTyped = true
+                        currentReplyText = t
+                        replySendTaps = 0
+                    }
+                    return
+                }
                 if (searchKeyword.isNotBlank() && t == searchKeyword) {
                     screen = Screen.SEARCHING
                     typedSearch = true
@@ -686,6 +1014,10 @@ class ListVisitTracker(
             "tap" -> {
                 val x = a.x ?: return
                 val y = a.y ?: return
+                if (replyStarted && replyStage != ReplyStage.FINISHING && replyStage != ReplyStage.NONE) {
+                    handleReplyTap(x, y, changed, majorChange, stepText, scriptSlot)
+                    return
+                }
                 if (albumState == AlbumState.PICKING_IMAGE) {
                     // The loop's own 照片-tab tap and the undo of a wrong (video) pick never change the selection.
                     if (stepText == ALBUM_PHOTO_TAB_HINT || stepText == ALBUM_UNDO_PICK_HINT) return
@@ -719,7 +1051,7 @@ class ListVisitTracker(
                     }
                     return
                 }
-                val albumIconTapped = albumState == AlbumState.NONE &&
+                val albumIconTapped = albumState == AlbumState.NONE && !replyStarted &&
                     (openedCommentSheet || commentedInCurrentDetail) &&
                     (scriptSlot == LearnedCoordStore.Slots.ALBUM_ICON || isAlbumIcon(x, y, stepText))
                 if (albumIconTapped) {
@@ -753,6 +1085,7 @@ class ListVisitTracker(
                                     LearnedCoordStore.Slots.SEND_TEXT
                                 }
                                 currentNoteObservations[sendSlot] = Spot(x, y)
+                                if (replyCustomers && replyStage == ReplyStage.NONE) startReplyFlowIfEnabled()
                             }
                             openedCommentSheet = false
                         }
@@ -774,40 +1107,159 @@ class ListVisitTracker(
                     }
                 }
             }
-            "back" -> if (stepText.contains(SKIP_NOTE_HINT)) {
-                returnToListFromDetail()
-            } else if (changed) {
-                if (albumState == AlbumState.PICKING_IMAGE) {
-                    albumState = AlbumState.NONE
-                    albumChecked = false
-                    albumPickSpot = null
-                    photoTabTapped = false
-                    currentNoteObservations.remove(LearnedCoordStore.Slots.albumCheckbox(albumEmojiPos))
-                } else if (openedCommentSheet && sendTapsAfterType == 0) {
-                    openedCommentSheet = false
-                } else if (openedVideoCommentDrawer && majorChange) {
-                    openedVideoCommentDrawer = false
-                } else if (majorChange) {
-                    lastExitHadSingleSendTap = commentedInCurrentDetail && sendTapsAfterType == 1
-                    if (commentedInCurrentDetail && (commentSent || !lastExitHadSingleSendTap)) {
-                        flushNoteObservations()
-                    } else {
-                        currentNoteObservations.clear()
+            "back" -> {
+                if (replyStarted && replyStage != ReplyStage.FINISHING && replyStage != ReplyStage.NONE) {
+                    if (replySheetOpen) {
+                        // Back closes the reply input sheet; stay in the comment section.
+                        replySheetOpen = false
+                        replyTyped = false
+                        replySendTaps = 0
+                        currentReplyText = ""
+                        replyStage = ReplyStage.BROWSING
                     }
-                    screen = Screen.LIST
+                    return
+                }
+                if (stepText.contains(SKIP_NOTE_HINT)) {
+                    returnToListFromDetail()
+                } else if (changed) {
+                    if (albumState == AlbumState.PICKING_IMAGE) {
+                        albumState = AlbumState.NONE
+                        albumChecked = false
+                        albumPickSpot = null
+                        photoTabTapped = false
+                        currentNoteObservations.remove(LearnedCoordStore.Slots.albumCheckbox(albumEmojiPos))
+                    } else if (openedCommentSheet && sendTapsAfterType == 0) {
+                        openedCommentSheet = false
+                    } else if (openedVideoCommentDrawer && majorChange) {
+                        openedVideoCommentDrawer = false
+                    } else if (majorChange) {
+                        lastExitHadSingleSendTap = commentedInCurrentDetail && sendTapsAfterType == 1
+                        if (commentedInCurrentDetail && (commentSent || !lastExitHadSingleSendTap)) {
+                            flushNoteObservations()
+                        } else {
+                            currentNoteObservations.clear()
+                        }
+                        screen = Screen.LIST
+                    }
                 }
             }
-            "swipe" -> if ((a.direction == "up" || a.direction == "down") && changed) {
-                detailSwipes++
-                if (!confirmedDetail && detailSwipes >= 2) {
-                    screen = Screen.LIST
-                    currentNoteObservations.clear()
-                    shiftSpotsForListSwipe(a.direction)
-                    pageScrolls++
-                    justScrolledList = true
+            "swipe" -> {
+                if (replyStarted && (replyStage == ReplyStage.OPEN_COMMENTS || replyStage == ReplyStage.BROWSING ||
+                        replyStage == ReplyStage.COMPOSING)
+                ) {
+                    if (replyStage == ReplyStage.BROWSING && (a.direction == "up" || a.direction == "down")) {
+                        if (a.direction == "up") {
+                            if (changed) {
+                                replyScreensViewed += 1
+                                replyBottomReached = false
+                            } else {
+                                replyBottomReached = true
+                            }
+                        }
+                    }
+                    return
+                }
+                if ((a.direction == "up" || a.direction == "down") && changed) {
+                    detailSwipes++
+                    if (!confirmedDetail && detailSwipes >= 2) {
+                        screen = Screen.LIST
+                        currentNoteObservations.clear()
+                        shiftSpotsForListSwipe(a.direction)
+                        pageScrolls++
+                        justScrolledList = true
+                    }
                 }
             }
         }
+    }
+
+    private fun handleReplyTap(
+        x: Int,
+        y: Int,
+        changed: Boolean,
+        majorChange: Boolean,
+        stepText: String,
+        scriptSlot: String?,
+    ) {
+        val hint = shortStepHint(stepText)
+        when (replyStage) {
+            ReplyStage.OPEN_COMMENTS -> {
+                if (changed && majorChange && hint.containsAny("评论", "comment") &&
+                    !hint.containsAny("发送", "说点什么", "返回", "<", "back") &&
+                    !isBackCorner(x, y, stepText)
+                ) {
+                    // OCR did not recognize the comment panel: trust the tap that opened it for this frame.
+                    replyStage = ReplyStage.BROWSING
+                    if (replyScreensViewed == 0) replyScreensViewed = 1
+                    commentSectionVisible = true
+                    refreshReplyCandidates(lastObservedTextLines)
+                }
+            }
+            ReplyStage.BROWSING -> Unit
+            ReplyStage.COMPOSING -> {
+                if (isBackCorner(x, y, stepText) && changed) {
+                    if (majorChange) {
+                        replySheetOpen = false
+                        replyTyped = false
+                        replySendTaps = 0
+                        currentReplyText = ""
+                        replyStage = ReplyStage.BROWSING
+                    }
+                    return
+                }
+                if (isReplySendTap(x, y, stepText, scriptSlot)) {
+                    replySendTaps++
+                    if (majorChange) {
+                        if (replyTyped) {
+                            completeReplySent()
+                        } else {
+                            replySheetOpen = false
+                            replySendTaps = 0
+                            replyStage = ReplyStage.BROWSING
+                        }
+                    } else if (replySendTaps >= 3) {
+                        replySendTaps = 0
+                        replySheetOpen = false
+                        replyTyped = false
+                        currentReplyText = ""
+                        replyStage = ReplyStage.BROWSING
+                        replyFailure = "回复目标客户评论发送失败（连续点击发送未生效），已停止并交还人工。"
+                    }
+                    return
+                }
+                if (changed && majorChange && !replySheetStillVisible(lastObservedLines)) {
+                    // The sheet closed without Send (e.g. tapped outside): return to comment browsing.
+                    replySheetOpen = false
+                    replyTyped = false
+                    replySendTaps = 0
+                    currentReplyText = ""
+                    replyStage = ReplyStage.BROWSING
+                    refreshReplyCandidates(lastObservedTextLines)
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun replySheetStillVisible(lines: List<String>): Boolean =
+        looksLikeReplyInput(lines) || lines.any { it.trim() == "发送" || it.trim().equals("send", ignoreCase = true) }
+
+    private fun replyStageGuidance(): String = when (replyStage) {
+        ReplyStage.OPEN_COMMENTS ->
+            "Tap the bottom-right comment bubble icon to open this note's comment section first."
+        ReplyStage.BROWSING ->
+            currentTargetComment?.let {
+                "Tap the reply entry of the target comment「$it」to open the reply input box (do not tap avatar/nickname)."
+            } ?: "Swipe up in the comment section to browse more comments."
+        ReplyStage.COMPOSING ->
+            if (replyTyped) {
+                "Tap the red '发送' button to send the reply."
+            } else {
+                "Type 1 reply for the target comment「${currentTargetComment.orEmpty()}」into the open reply input box."
+            }
+        ReplyStage.FINISHING ->
+            "Close the comment section, then tap the top-left '<' back arrow to return to the results list."
+        ReplyStage.NONE -> ""
     }
 
     private fun nearTrusted(slot: String, x: Int, y: Int, rx: Int = 55, ry: Int = 45): Boolean =
@@ -945,6 +1397,7 @@ class ListVisitTracker(
 
     private fun enterDetail() {
         screen = Screen.DETAIL
+        resetReplyState()
         commentedInCurrentDetail = false
         confirmedDetail = false
         openedCommentSheet = false
@@ -1019,6 +1472,22 @@ class ListVisitTracker(
             }
         }
 
+        if (screen == Screen.DETAIL && replyStarted && replyStage != ReplyStage.FINISHING && replyStage != ReplyStage.NONE) {
+            if (next.action == "type") {
+                if (replyStage == ReplyStage.COMPOSING && replySheetOpen && !replyTyped) {
+                    // Reply input is open and no reply typed yet: allowed.
+                } else if (replyStage == ReplyStage.COMPOSING && replyTyped) {
+                    return "${REPLY_TYPED_PREFIX}Reply text is ALREADY typed! Never TYPE twice. " +
+                        "Tap the red '发送' button to send the reply, or tap outside/back to cancel it."
+                } else {
+                    return "${REPLY_PENDING_PREFIX}Target-customer reply phase is not ready for typing yet. ${replyStageGuidance()}"
+                }
+            }
+            if (next.action == "back" && !replySheetOpen) {
+                return "${REPLY_PENDING_PREFIX}Do NOT leave this note before the target-customer reply phase finishes. ${replyStageGuidance()}"
+            }
+        }
+
         if (screen == Screen.DETAIL && next.action == "type" && !openedCommentSheet && !commentedInCurrentDetail) {
             return "${NEED_OPEN_COMMENT_PREFIX}The comment input box is NOT open yet! " +
                 "Locate and tap the bottom '说点什么…' comment bar on the screenshot first, then reply TYPE."
@@ -1037,7 +1506,9 @@ class ListVisitTracker(
             }
         }
 
-        if (screen == Screen.DETAIL && next.action == "type" && commentedInCurrentDetail) {
+        if (screen == Screen.DETAIL && next.action == "type" && commentedInCurrentDetail &&
+            !(replyStarted && replyStage == ReplyStage.COMPOSING && replySheetOpen && !replyTyped)
+        ) {
             return if (requiresAlbumEmoji && albumState != AlbumState.ATTACHED) {
                 "${DUP_TYPE_PREFIX}Comment text is ALREADY typed on this note! Never TYPE a second time. " +
                     "Locate and tap the image/album icon on the bottom-left input toolbar to attach custom album image #$albumEmojiPos now!"
@@ -1066,6 +1537,24 @@ class ListVisitTracker(
         val y = next.y ?: return null
 
         if (screen == Screen.DETAIL) {
+            if (replyStarted && replyStage != ReplyStage.FINISHING && replyStage != ReplyStage.NONE) {
+                if (isBackCorner(x, y, stepText) && !replySheetOpen) {
+                    return "${REPLY_PENDING_PREFIX}Do NOT leave this note yet. ${replyStageGuidance()}"
+                }
+                if (isBottomCommentBar(x, y, stepText) && commentedInCurrentDetail &&
+                    sendTapsAfterType >= 1 && !replySheetOpen
+                ) {
+                    return "${REPLY_PENDING_PREFIX}The main comment is already sent; do NOT open the bottom main-comment bar again. " +
+                        replyStageGuidance()
+                }
+                if (replyStage == ReplyStage.COMPOSING && replySheetOpen && !replyTyped &&
+                    isReplySendTap(x, y, stepText, null)
+                ) {
+                    return "${REPLY_NEED_TYPE_PREFIX}Reply text is NOT typed yet! " +
+                        "Type 1 reply for「${currentTargetComment.orEmpty()}」into the open reply input box before tapping red '发送'."
+                }
+                return null
+            }
             if (openedCommentSheet && !commentedInCurrentDetail && aiCommentPrompt.isNotBlank() &&
                 (isAlbumIcon(x, y, stepText) || isSendButton(x, y, stepText))
             ) {
@@ -1110,6 +1599,7 @@ class ListVisitTracker(
             // XHS's full-screen image viewer (OPPO PAAM00, 2026-12-21), where the flow stalls. Only the top-left '<'
             // back arrow (or a still-visible 发送 button) moves the run forward.
             if (commentedInCurrentDetail && !openedCommentSheet && albumState != AlbumState.PICKING_IMAGE &&
+                !(replyStarted && replyStage == ReplyStage.FINISHING && commentSectionVisible) &&
                 y in CARD_MIN_Y..CARD_MAX_Y &&
                 !isBackCorner(x, y, stepText) && !isSendButton(x, y, stepText) && !isBottomCommentBar(x, y, stepText)
             ) {
@@ -1160,6 +1650,10 @@ class ListVisitTracker(
      * so a premature DONE is rejected instead of ending the run as a false "done".
      */
     fun guardDone(): String? {
+        if (replyStarted && replyStage != ReplyStage.FINISHING && replyStage != ReplyStage.NONE) {
+            return "${REPLY_PENDING_PREFIX}Finish the target-customer reply phase on this note first " +
+                "(replies=$repliesThisNote, comment screens=$replyScreensViewed). ${replyStageGuidance()}"
+        }
         if (targetCount <= 0 || isTargetReached) return null
         return "${EARLY_DONE_PREFIX}only $completedCount/$targetCount comments completed. " +
             "Do the next step for the current screen; reply DONE only after $targetCount comments are done."
@@ -1190,6 +1684,12 @@ class ListVisitTracker(
 
     /** Stronger second-round rejection message when the model repeats a blocked tap. */
     fun insist(previousReason: String): String = when {
+        previousReason.startsWith(REPLY_PENDING_PREFIX) ->
+            "${REPLY_PENDING_PREFIX}Do NOT leave the note or end yet. ${replyStageGuidance()}"
+        previousReason.startsWith(REPLY_TYPED_PREFIX) ->
+            "${REPLY_TYPED_PREFIX}Never TYPE twice. Tap the red '发送' button to send the reply right now."
+        previousReason.startsWith(REPLY_NEED_TYPE_PREFIX) ->
+            "${REPLY_NEED_TYPE_PREFIX}Type 1 reply for「${currentTargetComment.orEmpty()}」into the open reply input box first."
         previousReason.startsWith(TARGET_PREFIX) ->
             "${TARGET_PREFIX}You already finished $completedCount/$targetCount comments. Reply with DONE immediately."
         previousReason.startsWith(EARLY_DONE_PREFIX) ->
@@ -1270,7 +1770,9 @@ class ListVisitTracker(
             } else if (screen == Screen.LIST && !isTargetReached) {
                 append("\n- 【当前在搜索结果列表页】：请直接点开当前屏幕中一篇未访问的普通笔记卡片继续（不要在列表页等待「说点什么」；点击到不可展示的笔记会自动返回并跳过）。")
             }
-            if (screen == Screen.DETAIL && albumState == AlbumState.PICKING_IMAGE) {
+            if (screen == Screen.DETAIL && replyStarted && replyStage != ReplyStage.NONE) {
+                appendReplyPrompt()
+            } else if (screen == Screen.DETAIL && albumState == AlbumState.PICKING_IMAGE) {
                 if (albumChecked) {
                     append("\n- 【相册选图已完成（仅支持 1 张，严禁多选！）】：你已勾选第 $albumEmojiPos 张图片，本步**只点击屏幕右下角红色「完成(1)」按钮**回到评论浮层，严禁再点其他缩略图！")
                 } else {
@@ -1298,8 +1800,15 @@ class ListVisitTracker(
                     .append(aiCommentPrompt).append("」拟定并输入 1 条评论！")
             }
             if (isTargetReached) {
-                append("\n- 【已达目标条数】：累计评论已达标！若半屏评论浮层已收起，请立即输出 DONE（或先点左上角 `<` 返回列表后立即输出 DONE）结束并汇总结果，严禁再点开新的笔记卡片！")
-            } else {
+                when {
+                    screen == Screen.DETAIL && replyStarted && replyStage != ReplyStage.FINISHING && replyStage != ReplyStage.NONE ->
+                        append("\n- 【已达目标评论条数，但本篇目标客户回复阶段尚未完成】：请先按上方回复阶段指示完成本篇回复，再收起评论区、点击 `<` 返回列表并 DONE；严禁现在结束！")
+                    screen == Screen.DETAIL && replyStarted && replyStage == ReplyStage.FINISHING && commentSectionVisible ->
+                        append("\n- 【已达目标条数且回复阶段已完成】：请先收起评论区回到笔记详情，再点击左上角 `<` 返回列表后输出 DONE；不要在评论区未收起时直接 DONE。")
+                    else ->
+                        append("\n- 【已达目标条数】：累计评论已达标！若半屏评论浮层已收起，请立即输出 DONE（或先点左上角 `<` 返回列表后立即输出 DONE）结束并汇总结果，严禁再点开新的笔记卡片！")
+                }
+            } else if (!(screen == Screen.DETAIL && replyStarted && replyStage != ReplyStage.NONE)) {
                 val next = nextComment()
                 if (next != null) {
                     val idx = (completedCount % commentPool.size) + 1
@@ -1316,6 +1825,51 @@ class ListVisitTracker(
                 append("\n- 翻页提示：刚刚已执行 SWIPE_UP 向上轻滑约半屏（累计翻页 ").append(pageScrolls)
                     .append(" 次），忽略顶部紧贴分类栏（y < 240）仅露半截尾巴的残留卡片，请优先打开中下部完整可见的新笔记卡片。")
             }
+        }
+    }
+
+    private fun StringBuilder.appendReplyPrompt() {
+        val maxPer = if (replyMaxPerNote > 0) replyMaxPerNote.toString() else "不限"
+        val maxScreens = if (replyMaxScreens > 0) replyMaxScreens.toString() else "不限"
+        when (replyStage) {
+            ReplyStage.OPEN_COMMENTS ->
+                append("\n- 【回复目标客户评论阶段·打开评论区】：主评论已发送成功！请点击当前笔记详情页底部右侧的评论气泡图标（带评论数的图标）打开评论区；不要点左上角 `<` 返回列表，也不要再点底部「说点什么…」发第二条主评论。")
+            ReplyStage.BROWSING -> {
+                append("\n- 【回复目标客户评论阶段·浏览评论区】：当前已回复 ").append(repliesThisNote)
+                    .append("/").append(maxPer).append(" 条，已浏览 ").append(replyScreensViewed)
+                    .append("/").append(maxScreens).append(" 屏。")
+                append("\n- 判定规则：只处理顶层评论，不处理楼中楼；评论正文命中任一包含词 [")
+                    .append(replyInclude.joinToString(" / "))
+                    .append("] 且未命中排除词 [")
+                    .append(replyExclude.ifEmpty { listOf("无") }.joinToString(" / "))
+                    .append("]；跳过带「作者」标识、纯表情/@、本轮已回复过的评论。")
+                val target = currentTargetComment
+                if (target != null) {
+                    append("\n- 【当前屏幕命中目标客户评论】：「").append(target)
+                        .append("」。请点击这条评论的回复入口（评论下方/右侧的「回复」按钮或回复图标，**不要点头像/昵称**），打开回复输入框。")
+                } else {
+                    append("\n- 【当前屏幕未发现目标客户评论】：请稍候或向上轻滑评论区继续浏览；不要离开当前笔记，不要发主评论。")
+                }
+            }
+            ReplyStage.COMPOSING -> {
+                if (!replyTyped) {
+                    append("\n- 【回复输入框已打开】目标客户评论：「").append(currentTargetComment.orEmpty()).append("」。")
+                    if (replyMode == "ai") {
+                        append("请结合这条评论与当前笔记内容，按回复提示词「").append(replyAiPrompt)
+                            .append("」生成 1 条简短自然的回复并 TYPE 输入，然后点击红色「发送」按钮。")
+                    } else {
+                        append("请立即输入 1 条固定回复话术（系统会自动输入），随后点击红色「发送」按钮。")
+                    }
+                } else {
+                    append("\n- 【回复已输入，待发送】：「").append(currentReplyText)
+                        .append("」。请在当前截图中定位并立即点击右侧红色「发送」按钮发送这条回复；发送后继续浏览评论区。")
+                }
+            }
+            ReplyStage.FINISHING ->
+                append("\n- 【回复目标客户评论阶段已结束】：本篇已回复 ").append(repliesThisNote)
+                    .append(" 条，已浏览 ").append(replyScreensViewed).append(" 屏（").append(replyEndReason)
+                    .append("）。请先收起评论区回到笔记详情（点击空白处或返回），再点击左上角 `<` 返回搜索结果列表；不要再次回复或发主评论。")
+            ReplyStage.NONE -> Unit
         }
     }
 
@@ -1376,6 +1930,26 @@ class ListVisitTracker(
         const val ALBUM_PHOTO_TAB_HINT = "TAP 相册「照片」标签（只选图片）"
         /** Step hint for tapping a wrongly picked (video) thumbnail again to unselect it. */
         const val ALBUM_UNDO_PICK_HINT = "取消选中的视频缩略图"
+        /** Step hint for the loop's own gentle swipe inside the comment section during reply browsing. */
+        const val REPLY_SWIPE_HINT = "SWIPE_UP 轻滑评论区查找目标客户评论"
+        private val COMMENT_UI_EXACT_LABELS = setOf(
+            "回复", "发送", "作者", "赞", "评论", "分享", "收藏", "关注", "已关注", "喜欢", "置顶", "send", "reply",
+        )
+        private val COMMENT_UI_MARKERS = listOf(
+            "条评论", "说点什么", "留下你的评论", "爱评论的人", "按热度", "按时间", "暂无评论",
+            "没有更多评论", "已显示全部评论", "不要再划", "回复 @", "回复@",
+        )
+        private val COMMENT_SECTION_MARKERS = listOf(
+            "条评论", "全部评论", "按热度", "按时间", "暂无评论", "留下你的评论",
+            "没有更多评论", "已显示全部评论", "已到底", "到底了",
+        )
+        private val REPLY_BOTTOM_MARKERS = listOf(
+            "没有更多评论", "没有更多了", "到底了", "已显示全部评论", "已到底", "暂无评论", "暂无更多",
+        )
+        private val MENTION_REGEX = Regex("""@[\p{L}\p{N}_]+""")
+        private val REPLY_INPUT_REGEX = Regex("""回复\s*@""")
+        /** Top-level comment text starts near ~17% of width; nested replies are indented past ~22%. */
+        private const val NESTED_COMMENT_LEFT_FRACTION = 0.21
         // First thumbnail cell of the album grid in 0..1000 screen units: left column, top row.
         private const val FIRST_ALBUM_MIN_X = 120
         private const val FIRST_ALBUM_MIN_Y = 125
@@ -1386,6 +1960,9 @@ class ListVisitTracker(
             "笔记已被删除", "内容已被删除", "笔记已删除", "内容已删除",
             "笔记不存在", "内容不存在", "作者已删除", "笔记已失效", "内容已失效",
             "无法查看该内容", "跳转Ta的主页", "跳转ta的主页",
+            "暂不支持发评", "暂不支持评论",
+            "仅作者关注的人可评论", "仅关注的人可评论",
+            "仅允许关注的人可评论", "仅允许关注的人评论", "仅作者关注可评论",
         )
         private val PROFILE_MARKERS = listOf("粉丝", "获赞")
         private val NOTE_DETAIL_MARKERS = listOf(
@@ -1413,6 +1990,9 @@ class ListVisitTracker(
         const val NEED_TYPE_PREFIX = "Not done: comment text not typed yet — "
         const val LIST_TOP_TAB_PREFIX = "Not done: list top tab bar — "
         const val NO_REOPEN_PREFIX = "Not done: already inside target app — "
+        const val REPLY_PENDING_PREFIX = "Not done: target-customer reply pending — "
+        const val REPLY_TYPED_PREFIX = "Not done: reply already typed — "
+        const val REPLY_NEED_TYPE_PREFIX = "Not done: reply text not typed yet — "
 
         private val KEYWORD_REGEX = Regex("""(?m)^-\s*(?:搜索关键字|Search Keyword)[：:]\s*(.+)$""")
         private val TARGET_REGEX = Regex("""(?m)^-\s*(?:目标评论条数|Target Comments?)[：:]\s*(\d+)""")
@@ -1422,6 +2002,17 @@ class ListVisitTracker(
         private val FILTER_ITEMS_REGEX = Regex("""依次点选[：:](.+?)，然后""")
         private val ALBUM_POS_REGEX = Regex("""(?m)^-\s*(?:表情附加|Emoji Attachment)[：:].*(?:第\s*(\d+)\s*张|image\s*#(\d+))""")
         private val COMMENT_ITEM_REGEX = Regex("""^\s*\d+\.\s+(.+)$""")
+        private val REPLY_ON_REGEX = Regex(
+            """(?m)^-\s*(?:回复目标客户评论|Reply to Target Customers)[：:]\s*(开启|on|true)\s*$""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val REPLY_INCLUDE_REGEX = Regex("""(?m)^-\s*(?:目标客户包含词|Target Customer Includes)[：:]\s*\[(.*?)]""")
+        private val REPLY_EXCLUDE_REGEX = Regex("""(?m)^-\s*(?:目标客户排除词|Target Customer Excludes)[：:]\s*\[(.*?)]""")
+        private val REPLY_MODE_REGEX = Regex("""(?m)^-\s*(?:回复内容生成模式|Reply Mode)[：:]\s*(.+)$""")
+        private val REPLY_AI_PROMPT_REGEX = Regex("""(?m)^-\s*(?:回复 AI 提示词|AI Reply Prompt)[：:]\s*(.+)$""")
+        private val REPLY_MAX_PER_NOTE_REGEX = Regex("""(?m)^-\s*(?:每篇最多回复条数|Max Replies per Note)[：:]\s*(\d+)""")
+        private val REPLY_MAX_SCREENS_REGEX = Regex("""(?m)^-\s*(?:最多浏览评论屏数|Max Comment Screens)[：:]\s*(\d+)""")
+        private val BRACKET_SPLIT_REGEX = Regex("""\s*/\s*""")
 
         /** Infers a stable intent key when the caller did not supply one explicitly. */
         fun inferIntentKey(goal: String): String = when {
@@ -1502,6 +2093,34 @@ class ListVisitTracker(
                     m.groupValues[1].trim().takeIf { it.isNotEmpty() }?.let { pool += it }
                 }
             }
+            val replyOn = REPLY_ON_REGEX.containsMatchIn(goal)
+            val replyPoolHeaderIdx = lines.indexOfFirst {
+                it.contains("回复话术池") || it.contains("Reply Pool", ignoreCase = true)
+            }
+            val replyPool = mutableListOf<String>()
+            if (replyOn && replyPoolHeaderIdx >= 0) {
+                for (i in (replyPoolHeaderIdx + 1) until lines.size) {
+                    val m = COMMENT_ITEM_REGEX.matchEntire(lines[i]) ?: break
+                    m.groupValues[1].trim().takeIf { it.isNotEmpty() }?.let { replyPool += it }
+                }
+            }
+            val replyModeRaw = if (replyOn) REPLY_MODE_REGEX.find(goal)?.groupValues?.get(1).orEmpty() else ""
+            val replyMode = if (replyModeRaw.contains("AI", ignoreCase = true)) "ai" else "fixed"
+            val replyAiPrompt = if (replyOn) {
+                REPLY_AI_PROMPT_REGEX.find(goal)?.groupValues?.get(1)?.trim().orEmpty()
+            } else {
+                ""
+            }
+            val replyMaxPerNote = if (replyOn) {
+                REPLY_MAX_PER_NOTE_REGEX.find(goal)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+            } else {
+                1
+            }
+            val replyMaxScreens = if (replyOn) {
+                REPLY_MAX_SCREENS_REGEX.find(goal)?.groupValues?.get(1)?.toIntOrNull() ?: 3
+            } else {
+                3
+            }
             return ListVisitTracker(
                 targetCount = target,
                 commentPool = pool,
@@ -1516,7 +2135,22 @@ class ListVisitTracker(
                 coordStore = coordStore,
                 coordIntentKey = coordIntentKey.ifBlank { inferIntentKey(goal) },
                 swipeShiftY = GENTLE_SWIPE_SHIFT_Y,
+                replyCustomers = replyOn,
+                replyInclude = if (replyOn) parseReplyWords(goal, REPLY_INCLUDE_REGEX) else emptyList(),
+                replyExclude = if (replyOn) parseReplyWords(goal, REPLY_EXCLUDE_REGEX) else emptyList(),
+                replyMode = replyMode,
+                replyPool = replyPool,
+                replyAiPrompt = replyAiPrompt,
+                replyMaxPerNote = replyMaxPerNote,
+                replyMaxScreens = replyMaxScreens,
             )
         }
+
+        private fun parseReplyWords(goal: String, regex: Regex): List<String> =
+            regex.find(goal)?.groupValues?.get(1)
+                ?.split(BRACKET_SPLIT_REGEX)
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() && it != "无" }
+                ?: emptyList()
     }
 }

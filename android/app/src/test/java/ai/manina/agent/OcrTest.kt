@@ -287,6 +287,36 @@ class OcrTest {
     }
 
     /**
+     * Redmi run 2cc7e960: a note whose author restricts comments shows 「仅作者关注的人可评论」 and 「暂不支持发评」;
+     * the model used to wait and hand back (needs). Skip it automatically with '<' without commenting.
+     */
+    @Test fun runLoopAutoSkipsNoteRestrictedToFollowedUsersWithoutCommenting() = runTest {
+        val tracker = ListVisitTracker(targetCount = 0, commentPool = listOf("好"), searchKeyword = "")
+        tracker.onAction(Action("tap", 500, 700), changed = true) // LIST -> DETAIL
+        val restricted = listOf(
+            line("仅作者关注的人可评论", 100, 900, 300),
+            line("暂不支持发评", 30, 950, 120),
+            line("返回", 20, 60, 60),
+        )
+        val phone = Screens("detail", mapOf("detail" to restricted, "list" to emptyList())) { s, m ->
+            if (m.startsWith("tap ") || m == "back") "list" else s
+        }
+        val brain = OneBrain(mutableListOf(
+            """{"op":"DONE","op_prob":0.9,"step":"done","answer":"ok"}""",
+        ))
+        val state = RunLoop(
+            brain, phone, "g", steps = "打开笔记并评论",
+            ocr = phone, listTracker = tracker, startHome = false,
+        ).run()
+        assertEquals("done", state.status)
+        assertEquals(listOf("tap 50 75"), phone.did)
+        assertEquals(ListVisitTracker.Screen.LIST, tracker.screen)
+        assertEquals(0, tracker.completedCount)
+        assertTrue(state.steps.any { it.action == "tap" && it.text == ListVisitTracker.SKIP_NOTE_HINT })
+        assertTrue("no comment may be typed or sent on a restricted note", state.steps.none { it.action == "type" })
+    }
+
+    /**
      * ColorOS does not map Esc to Back: the note stays open even if an unrelated toast/overlay changed the frame.
      * The loop reports that Back as "screen did NOT change" (OCR still sees the note detail) so the model taps '<'.
      */
@@ -383,5 +413,101 @@ class OcrTest {
         val state = RunLoop(brain, phone, "g", steps = "输入评论", ocr = phone, listTracker = tracker, startHome = false).run()
         assertEquals("done", state.status)
         assertEquals(listOf("type $text", "erase $n"), phone.did)
+    }
+
+    /**
+     * Reply-to-target-customers flow: after the main comment is sent, the loop opens the comment section, OCR finds
+     * a comment matching the include keywords, taps its reply entry, types the fixed reply pool text, sends it, then
+     * closes the comment section and returns to the list. Replies never count toward the main comment target.
+     */
+    @Test fun runLoopRepliesToTargetCustomerCommentAfterMainCommentAndContinues() = runTest {
+        val replyText = "感谢留言，我私信你～"
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("主评论"),
+            replyCustomers = true,
+            replyInclude = listOf("求链接", "多少钱"),
+            replyExclude = listOf("广告", "同行"),
+            replyMode = "fixed",
+            replyPool = listOf(replyText),
+            replyMaxPerNote = 1,
+            replyMaxScreens = 3,
+            scriptedFlow = true,
+        )
+        // Main comment already sent successfully -> reply sub-flow starts in OPEN_COMMENTS.
+        tracker.onAction(Action("tap", 500, 700), changed = true)
+        tracker.onAction(Action("tap", 200, 946), changed = true)
+        tracker.onAction(Action("type", text = "主评论"), changed = true)
+        tracker.onAction(Action("tap", 889, 520), changed = true, majorChange = true, stepText = "点击红色发送按钮")
+        assertEquals(ListVisitTracker.ReplyStage.OPEN_COMMENTS, tracker.replyStage)
+        assertEquals(1, tracker.completedCount)
+
+        val pages = mapOf(
+            "detail" to listOf(line("说点什么...", 100, 950, 200)),
+            "comments" to listOf(
+                line("共 3 条评论", 20, 120, 150),
+                line("用户B 路过看看", 80, 450, 200, 30),
+                line("回复", 80, 500, 50, 24),
+                line("楼中楼用户 求链接", 130, 540, 220, 30), // indented nested reply -> never reply
+                line("刚刚 四川 回复", 130, 590, 160, 24),
+                line("用户A 求链接，多少钱", 80, 640, 260, 30),
+                line("刚刚 四川 回复", 80, 690, 160, 24), // merged meta row: reply link sits at its end
+            ),
+            "reply" to listOf(
+                line("回复 @用户A", 50, 880, 200, 30),
+                line("发送", 430, 880, 60, 30),
+            ),
+            "typed" to listOf(
+                line(replyText, 50, 520, 300, 30),
+                line("发送", 430, 520, 60, 30),
+            ),
+            "comments_after" to listOf(
+                line("共 3 条评论", 20, 120, 150),
+                line("用户A 求链接，多少钱", 80, 640, 260, 30),
+                line("刚刚 四川 回复", 80, 690, 160, 24),
+            ),
+            "detail2" to listOf(line("说点什么...", 100, 950, 200)),
+            "list" to emptyList(),
+        )
+        val phone = Screens("detail", pages) { s, m ->
+            when {
+                s == "detail" && m == "tap 486 940" -> "comments"
+                s == "comments" && m == "tap 220 702" -> "reply"
+                s == "reply" && m.startsWith("type ") -> "typed"
+                s == "typed" && m == "tap 450 535" -> "comments_after"
+                s == "comments_after" && m == "tap 500 120" -> "detail2"
+                s == "detail2" && m == "tap 50 75" -> "list"
+                else -> s
+            }
+        }
+        val brain = OneBrain(mutableListOf(
+            """{"op":"TAP","op_prob":0.9,"step":"s","step_text":"点击底部右侧评论气泡图标打开评论区","point":{"x":486,"y":940},"present_prob":0.9}""",
+            """{"op":"TAP","op_prob":0.9,"step":"s","step_text":"点击红色发送按钮发送回复","point":{"x":450,"y":535},"present_prob":0.9}""",
+            """{"op":"TAP","op_prob":0.9,"step":"s","step_text":"点击空白处收起评论区","point":{"x":500,"y":120},"present_prob":0.9}""",
+            """{"op":"TAP","op_prob":0.9,"step":"s","step_text":"点击左上角 < 返回列表","point":{"x":50,"y":75},"present_prob":0.9}""",
+        ))
+        val state = RunLoop(
+            brain, phone, "g", steps = "打开笔记并评论",
+            ocr = phone, listTracker = tracker, startHome = false,
+        ).run()
+        assertEquals(state.message, "done", state.status)
+        assertEquals(
+            listOf(
+                "tap 486 940",       // model opens the comment section
+                "tap 220 702",       // loop taps the 回复 substring of the target comment's merged meta row
+                "type $replyText",   // loop scripts the fixed reply template
+                "tap 450 535",       // model taps the red Send button for the reply
+                "tap 500 120",       // model closes the comment section
+                "tap 50 75",         // model taps '<' back to the list
+            ),
+            phone.did,
+        )
+        assertEquals(1, tracker.completedCount) // replies do not count toward comment_count
+        assertEquals(1, tracker.repliesInRun)
+        assertEquals(listOf("用户A 求链接，多少钱"), tracker.repliedCommentTexts)
+        assertEquals(ListVisitTracker.ReplyStage.FINISHING, tracker.replyStage)
+        assertEquals(ListVisitTracker.Screen.LIST, tracker.screen)
+        assertTrue(state.steps.any { it.action == "tap" && it.text.contains("TAP 回复目标客户评论") })
+        assertTrue(state.steps.any { it.action == "type" && it.text == "TYPE 固定回复话术" })
     }
 }

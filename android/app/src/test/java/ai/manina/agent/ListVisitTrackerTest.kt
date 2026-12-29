@@ -38,6 +38,17 @@ class ListVisitTrackerTest {
         }
     }
 
+    private fun line(text: String, x: Int, y: Int, w: Int = 200, h: Int = 30) =
+        TextLine(text, x, y, x + w, y + h)
+
+    /** Drives a tracker through LIST -> DETAIL -> open comment box -> TYPE main comment -> Send (reply flow starts). */
+    private fun markMainCommentSent(tracker: ListVisitTracker, comment: String = "主评论") {
+        tracker.onAction(Action("tap", 500, 700), changed = true)
+        tracker.onAction(Action("tap", 200, 946), changed = true)
+        tracker.onAction(Action("type", text = comment), changed = true)
+        tracker.onAction(Action("tap", 889, 520), changed = true, majorChange = true, stepText = "点击红色发送按钮")
+    }
+
     @Test fun parsesPresetGoalMetadataAccurately() {
         val rendered = PresetRenderer.render(
             PresetRegistry.xhsSearchComment,
@@ -1926,6 +1937,8 @@ class ListVisitTrackerTest {
         assertEquals(ListVisitTracker.Screen.DETAIL, tracker.screen)
         assertNotNull(tracker.unavailableNoteReason(listOf("当前内容无法展示", "跳转Ta的主页 · 2秒")))
         assertNotNull(tracker.unavailableNoteReason(listOf("关注", "粉丝 12", "获赞 34")))
+        assertNotNull(tracker.unavailableNoteReason(listOf("仅作者关注的人可评论", "暂不支持发评")))
+        assertNotNull(tracker.unavailableNoteReason(listOf("暂不支持发评")))
         assertNull(tracker.unavailableNoteReason(listOf("说点什么...", "点赞", "收藏")))
         assertTrue(tracker.isCommentPromptWait("说点什么"))
         assertTrue(tracker.isCommentPromptWait("\"说点什么\" 8"))
@@ -2242,5 +2255,216 @@ class ListVisitTrackerTest {
             phone.did,
         )
         assertTrue(state.steps.any { it.text == ListVisitTracker.ALBUM_UNDO_PICK_HINT })
+    }
+
+    @Test fun replyFlowMatchesCustomersExcludesAuthorEmojiRepliedAndKeepsUnlimitedLimits() {
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("主评论"),
+            replyCustomers = true,
+            replyInclude = listOf("求链接", "多少钱"),
+            replyExclude = listOf("广告", "同行"),
+            replyMode = "fixed",
+            replyPool = listOf("回复一", "回复二"),
+            replyMaxPerNote = 0,
+            replyMaxScreens = 0,
+            scriptedFlow = true,
+        )
+        markMainCommentSent(tracker)
+        assertEquals(1, tracker.completedCount)
+        assertEquals(ListVisitTracker.ReplyStage.OPEN_COMMENTS, tracker.replyStage)
+        assertTrue(tracker.promptSection().contains("打开评论区"))
+        assertTrue(tracker.guardDone()!!.startsWith(ListVisitTracker.REPLY_PENDING_PREFIX))
+        assertTrue(tracker.guard(Action("type"), "回复")!!.startsWith(ListVisitTracker.REPLY_PENDING_PREFIX))
+        assertTrue(tracker.guard(Action("tap", 50, 75), "点击左上角返回")!!.startsWith(ListVisitTracker.REPLY_PENDING_PREFIX))
+
+        val comments = listOf(
+            line("共 5 条评论", 20, 120, 150),
+            line("作者", 80, 520, 40, 24),
+            line("求链接哪里买", 100, 570, 200),
+            line("同行 求链接", 100, 650, 200),
+            line("@求链接", 100, 730, 120),
+            line("广告多少钱", 100, 810, 150),
+            line("多少钱呀", 100, 890, 150),
+        )
+        tracker.observeScreenLines(comments)
+        assertEquals(ListVisitTracker.ReplyStage.BROWSING, tracker.replyStage)
+        assertEquals(1, tracker.replyScreens)
+        assertEquals("多少钱呀", tracker.targetComment)
+        assertNull(tracker.replyStopReason())
+        assertTrue(tracker.promptSection().contains("多少钱呀"))
+
+        // Tapping a reply entry opens the reply input sheet (placeholder has 「回复 @」).
+        tracker.observeScreenTexts(listOf("回复 @用户A", "发送"))
+        assertEquals(ListVisitTracker.ReplyStage.COMPOSING, tracker.replyStage)
+        assertTrue(tracker.isReplySheetOpen)
+        assertNull(tracker.guard(Action("type"), "回复"))
+        assertTrue(
+            tracker.guard(Action("tap", 889, 520), "点击红色发送按钮")!!
+                .startsWith(ListVisitTracker.REPLY_NEED_TYPE_PREFIX),
+        )
+        assertNull(tracker.guard(Action("tap", 50, 75), "返回")) // back corner closes the reply input sheet
+
+        // Typing a reply never changes the main comment count or target progress.
+        tracker.onAction(Action("type", text = "回复一"), changed = true)
+        assertEquals(1, tracker.completedCount)
+        assertTrue(tracker.guard(Action("type"), "回复")!!.startsWith(ListVisitTracker.REPLY_TYPED_PREFIX))
+
+        val postSend = listOf(
+            line("共 5 条评论", 20, 120, 150),
+            line("多少钱呀", 100, 650, 150),
+            line("求链接私信", 100, 730, 200),
+            line("回复", 100, 780, 50, 24),
+        )
+        tracker.observeScreenLines(postSend)
+        tracker.onAction(Action("tap", 889, 520), changed = true, majorChange = true, stepText = "点击红色发送按钮")
+        assertEquals(ListVisitTracker.ReplyStage.BROWSING, tracker.replyStage)
+        assertEquals(1, tracker.repliesForNote)
+        assertEquals(1, tracker.repliesInRun)
+        assertEquals(listOf("多少钱呀"), tracker.repliedCommentTexts)
+        assertEquals("求链接私信", tracker.targetComment) // already-replied text is skipped; next match picked
+        assertNull(tracker.replyStopReason())
+
+        // A second reply is allowed because maxPerNote=0 means unlimited.
+        tracker.observeScreenTexts(listOf("回复 @用户B", "发送"))
+        assertEquals(ListVisitTracker.ReplyStage.COMPOSING, tracker.replyStage)
+        tracker.onAction(Action("type", text = "回复二"), changed = true)
+        assertEquals(1, tracker.completedCount)
+        val secondPostSend = listOf(
+            line("共 5 条评论", 20, 120, 150),
+            line("没有更多评论", 100, 800),
+        )
+        tracker.observeScreenLines(secondPostSend)
+        tracker.onAction(Action("tap", 889, 520), changed = true, majorChange = true, stepText = "点击红色发送按钮")
+        assertEquals(ListVisitTracker.ReplyStage.BROWSING, tracker.replyStage)
+        assertEquals(2, tracker.repliesForNote)
+        assertEquals(2, tracker.repliesInRun)
+        assertEquals(1, tracker.completedCount)
+        assertNull(tracker.targetComment)
+        assertEquals("已到评论区底部或无可回复评论", tracker.replyStopReason())
+        tracker.finishReplyBrowsing()
+        assertEquals(ListVisitTracker.ReplyStage.FINISHING, tracker.replyStage)
+        assertNull(tracker.guardDone())
+        assertTrue(tracker.promptSection().contains("回复目标客户评论阶段已结束"))
+    }
+
+    @Test fun replyMaxScreensStopsAtLimitAndZeroMeansUnlimitedUntilBottom() {
+        val limited = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("主评论"),
+            replyCustomers = true,
+            replyInclude = listOf("求链接"),
+            replyMode = "fixed",
+            replyPool = listOf("回复"),
+            replyMaxPerNote = 0,
+            replyMaxScreens = 1,
+            scriptedFlow = true,
+        )
+        markMainCommentSent(limited)
+        limited.observeScreenLines(
+            listOf(
+                line("共 2 条评论", 20, 120, 150),
+                line("普通评论一", 100, 500, 180),
+                line("回复", 100, 560, 50, 24),
+            ),
+        )
+        assertEquals(ListVisitTracker.ReplyStage.BROWSING, limited.replyStage)
+        assertEquals(1, limited.replyScreens)
+        assertNull(limited.targetComment)
+        assertEquals("达到最多浏览评论屏数", limited.replyStopReason())
+
+        val unlimited = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("主评论"),
+            replyCustomers = true,
+            replyInclude = listOf("求链接"),
+            replyMode = "fixed",
+            replyPool = listOf("回复"),
+            replyMaxPerNote = 0,
+            replyMaxScreens = 0,
+            scriptedFlow = true,
+        )
+        markMainCommentSent(unlimited)
+        unlimited.observeScreenLines(
+            listOf(
+                line("共 2 条评论", 20, 120, 150),
+                line("普通评论一", 100, 500, 180),
+                line("回复", 100, 560, 50, 24),
+            ),
+        )
+        assertEquals(ListVisitTracker.ReplyStage.BROWSING, unlimited.replyStage)
+        assertEquals(1, unlimited.replyScreens)
+        assertNull(unlimited.replyStopReason())
+        unlimited.onAction(Action("swipe", direction = "up"), changed = true)
+        assertEquals(2, unlimited.replyScreens)
+        assertNull(unlimited.replyStopReason())
+        unlimited.onAction(Action("swipe", direction = "up"), changed = false)
+        assertEquals("已到评论区底部或无可回复评论", unlimited.replyStopReason())
+    }
+
+    @Test fun replyFlowSkipsOwnMainCommentAndNestedIndentedReplies() {
+        val main = "请问这套装备链接能分享一下吗？"
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf(main),
+            replyCustomers = true,
+            replyInclude = listOf("链接", "请问"),
+            replyExclude = listOf("广告"),
+            replyMode = "fixed",
+            replyPool = listOf("回复"),
+            replyMaxPerNote = 1,
+            replyMaxScreens = 3,
+            scriptedFlow = true,
+        )
+        markMainCommentSent(tracker, main)
+        val lines = listOf(
+            line("共 4 条评论", 20, 120, 150),
+            line("请问这套装备链接能分享一下吗？", 80, 420, 260, 30), // our own main comment
+            line("刚刚 四川 回复", 80, 470, 160, 24),
+            line("楼中楼用户 求链接", 130, 540, 220, 30), // nested reply, indented
+            line("刚刚 四川 回复", 130, 590, 160, 24),
+            line("顶层普通评论", 80, 640, 180, 30),
+            line("回复", 80, 690, 50, 24),
+            line("顶层 求链接吗", 80, 760, 180, 30),
+            line("回复", 80, 810, 50, 24),
+        )
+        tracker.observeScreenLines(lines, width = 540, height = 1000)
+        assertEquals(ListVisitTracker.ReplyStage.BROWSING, tracker.replyStage)
+        assertEquals("顶层 求链接吗", tracker.targetComment)
+    }
+
+    @Test fun replyAiModeAllowsTypingOnlyWhileReplySheetOpen() {
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("主评论"),
+            replyCustomers = true,
+            replyInclude = listOf("求链接"),
+            replyMode = "ai",
+            replyAiPrompt = "礼貌回应并引导私信",
+            replyMaxPerNote = 1,
+            replyMaxScreens = 3,
+            scriptedFlow = true,
+        )
+        markMainCommentSent(tracker)
+        tracker.observeScreenLines(
+            listOf(
+                line("共 2 条评论", 20, 120, 150),
+                line("求链接哪里买", 100, 500, 200),
+                line("回复", 100, 560, 50, 24),
+            ),
+        )
+        assertEquals("求链接哪里买", tracker.targetComment)
+        // Fixed pool is empty, so no Scripted.Type is produced for AI replies.
+        assertNull(tracker.takeScripted())
+        tracker.observeScreenTexts(listOf("回复 @用户A", "发送"))
+        assertEquals(ListVisitTracker.ReplyStage.COMPOSING, tracker.replyStage)
+        assertNull(tracker.guard(Action("type"), "输入AI回复"))
+        tracker.onAction(Action("type", text = "你好，可以私信我详细聊聊"), changed = true)
+        assertTrue(tracker.promptSection().contains("回复已输入"))
+        assertNull(tracker.takeScripted()) // SEND_TEXT not learned yet -> model taps Send
+        tracker.onAction(Action("tap", 889, 520), changed = true, majorChange = true, stepText = "点击红色发送按钮")
+        assertEquals(ListVisitTracker.ReplyStage.FINISHING, tracker.replyStage)
+        assertEquals(1, tracker.repliesForNote)
+        assertEquals(1, tracker.completedCount)
     }
 }

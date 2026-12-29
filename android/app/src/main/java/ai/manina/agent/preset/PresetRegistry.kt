@@ -218,7 +218,123 @@ object PresetRegistry {
                 visibleWhenValue = "ai",
             ),
 
-            // 5. 附加互动（表情：不添加 / 自定义表情 + 相册图片位置）
+            // 5. 评论区目标客户回复（可选，默认关闭）
+            ParamSpec(
+                key = "reply_customers",
+                type = ParamType.BOOL,
+                labelZh = "回复目标客户评论",
+                labelEn = "Reply to Target Customers",
+                hintZh = "开启后，主评论发送成功时进入评论区，自动翻滚并回复命中目标客户关键词的评论",
+                hintEn = "After posting a comment, browse the comment section and reply to comments matching the target-customer keywords",
+                required = false,
+                defaultValue = "false",
+                group = "reply",
+                uiStyle = "inline_switch",
+            ),
+            ParamSpec(
+                key = "reply_include",
+                type = ParamType.TEXT,
+                labelZh = "目标客户包含词",
+                labelEn = "Target Customer Includes",
+                hintZh = "评论正文命中任一关键词即视为目标客户；多个词用中/英文逗号或分号分隔，如：求链接,多少钱",
+                hintEn = "Reply when a comment contains any keyword; separate with , ， ; or ；",
+                required = true,
+                defaultValue = "",
+                group = "reply",
+                visibleWhenKey = "reply_customers",
+                visibleWhenValue = "true",
+            ),
+            ParamSpec(
+                key = "reply_exclude",
+                type = ParamType.TEXT,
+                labelZh = "目标客户排除词",
+                labelEn = "Target Customer Excludes",
+                hintZh = "评论正文命中任一排除词则跳过（优先级高于包含词），如：广告,同行",
+                hintEn = "Skip comments containing any of these keywords (takes priority over includes)",
+                required = false,
+                defaultValue = "",
+                group = "reply",
+                visibleWhenKey = "reply_customers",
+                visibleWhenValue = "true",
+            ),
+            ParamSpec(
+                key = "reply_mode",
+                type = ParamType.CHOICE,
+                labelZh = "回复方式",
+                labelEn = "Reply Mode",
+                required = true,
+                defaultValue = "fixed",
+                choices = listOf(
+                    ParamChoice("fixed", "多条固定回复随机/轮换", "Fixed Replies (Random)"),
+                    ParamChoice("ai", "AI根据评论生成", "AI Generated from Comment"),
+                ),
+                group = "reply",
+                visibleWhenKey = "reply_customers",
+                visibleWhenValue = "true",
+                uiStyle = "segmented",
+            ),
+            ParamSpec(
+                key = "reply_comments",
+                type = ParamType.MULTILINE_LIST,
+                labelZh = "回复话术",
+                labelEn = "Reply Templates",
+                hintZh = "每行一条或用 ; 分隔，回复时随机/轮换选用",
+                hintEn = "One reply per line or separated by ;",
+                required = true,
+                defaultValue = "看到你的评论啦，有需要可以私信我详细聊聊～\n这个问题我可以帮你解答，欢迎私信～\n谢谢关注，方便的话私信告诉我你的具体需求～",
+                group = "reply",
+                visibleWhenKey = "reply_customers",
+                visibleWhenValue = "true",
+                visibleWhenKey2 = "reply_mode",
+                visibleWhenValue2 = "fixed",
+            ),
+            ParamSpec(
+                key = "reply_ai_prompt",
+                type = ParamType.TEXT,
+                labelZh = "AI 回复提示词",
+                labelEn = "AI Reply Prompt",
+                hintZh = "结合被回复评论的文字与当前笔记内容，例如：礼貌回应评论中的需求并引导私信咨询，20字以内",
+                hintEn = "e.g. Respond naturally to the comment's request and invite a direct message, under 20 words",
+                required = true,
+                defaultValue = "",
+                group = "reply",
+                visibleWhenKey = "reply_customers",
+                visibleWhenValue = "true",
+                visibleWhenKey2 = "reply_mode",
+                visibleWhenValue2 = "ai",
+            ),
+            ParamSpec(
+                key = "reply_max_per_note",
+                type = ParamType.INT,
+                labelZh = "每篇最多回复条数（0=不限）",
+                labelEn = "Max Replies per Note (0 = Unlimited)",
+                hintZh = "每篇笔记最多回复几条目标客户评论；0 表示不限",
+                hintEn = "Maximum target-customer replies per note; 0 means unlimited",
+                required = true,
+                defaultValue = "1",
+                min = 0,
+                max = 50,
+                group = "reply",
+                visibleWhenKey = "reply_customers",
+                visibleWhenValue = "true",
+            ),
+            ParamSpec(
+                key = "reply_max_screens",
+                type = ParamType.INT,
+                labelZh = "最多浏览评论屏数（0=不限）",
+                labelEn = "Max Comment Screens (0 = Unlimited)",
+                hintZh = "每篇笔记最多轻滑浏览多少屏评论；0 表示不限，滚动到底或无更多评论为止",
+                hintEn = "Maximum comment screens to scroll per note; 0 means unlimited until the end",
+                required = true,
+                defaultValue = "3",
+                min = 0,
+                max = 50,
+                group = "reply",
+                visibleWhenKey = "reply_customers",
+                visibleWhenValue = "true",
+            ),
+
+            // 6. 附加互动（表情：不添加 / 自定义表情 + 相册图片位置）
             ParamSpec(
                 key = "emoji_mode",
                 type = ParamType.CHOICE,
@@ -251,7 +367,7 @@ object PresetRegistry {
                 visibleWhenValue = "custom_album",
             ),
 
-            // 6. 拟人速度档位
+            // 7. 拟人速度档位
             ParamSpec(
                 key = "pace",
                 type = ParamType.CHOICE,
@@ -280,6 +396,7 @@ object PresetRegistry {
 - 笔记与账号过滤：{{note_filter_rules}}
 {{comment_strategy_header}}
 {{emoji_addon_header}}
+{{reply_customer_header}}
 - 操作速度档位：{{pace_label}}（{{pace_behavior}}）
 
 执行步骤与拟人行为规范：
@@ -288,11 +405,12 @@ object PresetRegistry {
 3. 分类型浏览与评论（每篇仅 1 条）：
    - 【普通图文笔记】：点开后短暂停留并向下轻滑浏览正文，复核过滤条件通过后，点击底部「说点什么…」输入框，{{comment_action_instruction}}{{emoji_action_instruction}}。
    - 【视频笔记】（表现为全屏视频播放、右侧竖排点赞/评论/收藏图标或底部进度条）：先执行 WAIT 播放观看几秒钟，然后轻点视频画面中央暂停播放，复核过滤条件通过后，点评论图标或底部输入框，{{comment_action_instruction}}{{emoji_action_instruction}}。
-4. 发送确认与严禁同篇二评（必看红色「发送」按钮是否消失）：蓝牙键盘粘贴输入后，第 1 次点击红色「发送」通常仅收起输入光标；**若下一步截图中半屏评论浮层与右侧红色「发送」按钮仍然存在，必须再点 1 次红色「发送」（此时严禁点击左上角 `<`，否则会关掉输入框导致未发出）！** 只要下一步截图看到评论输入弹窗已关闭/收起（红色「发送」按钮消失、回到笔记正文页），即代表本篇笔记评论已发送成功（已完成数 +1）！绝不要翻评论区核对，也绝不要再点底部「说点什么…」发送第二条！
-5. 立刻返回列表（优先点左上角 `<`）：确认评论输入弹窗已关闭/收起（或过滤校验不符需要跳过）后，立刻 TAP 屏幕左上角的返回箭头 `<` 返回搜索结果列表（不要点右侧边缘悬浮红包挂件叉号，也不要依赖 BACK 按键退出笔记页）。
+4. 发送确认与严禁同篇二评（必看红色「发送」按钮是否消失）：蓝牙键盘粘贴输入后，第 1 次点击红色「发送」通常仅收起输入光标；**若下一步截图中半屏评论浮层与右侧红色「发送」按钮仍然存在，必须再点 1 次红色「发送」（此时严禁点击左上角 `<`，否则会关掉输入框导致未发出）！** 只要下一步截图看到评论输入弹窗已关闭/收起（红色「发送」按钮消失、回到笔记正文页），即代表本篇笔记评论已发送成功（已完成数 +1）！绝不要翻评论区核对，也绝不要再点底部「说点什么…」发送第二条！{{reply_after_send_instruction}}
+5. 立刻返回列表（优先点左上角 `<`）{{reply_step5_condition}}：确认评论输入弹窗已关闭/收起（或过滤校验不符需要跳过）后，立刻 TAP 屏幕左上角的返回箭头 `<` 返回搜索结果列表（不要点右侧边缘悬浮红包挂件叉号，也不要依赖 BACK 按键退出笔记页）。
 6. 及时轻缓翻页：回到搜索列表页后，一旦当前屏幕内可见的普通笔记均已评完（或因过滤跳过）且尚未达到 {{comment_count}} 条时，**必须立即执行一次 SWIPE_UP 轻轻滑动列表**让下方的新笔记露出来，再继续逐条打开新笔记评论。
 7. 达标结束：累计完成 {{comment_count}} 条不同笔记评论后，立即停止并返回 DONE，在 answer 中汇总实际完成条数及已评论笔记结果。
 8. 风控与边界保护：如遇未登录弹窗、滑块/拼图验证码、账号异常提示或「操作频繁 / 评论受限 / 禁言」提示，或连续翻页已无新笔记可评，立即 HANDBACK 暂停交还人工，绝不强行重复点击或尝试绕过验证。
+{{reply_flow_instructions}}
         """.trimIndent(),
         stepsTemplate = "",
         maxStepsBase = 100,
