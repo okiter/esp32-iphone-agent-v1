@@ -41,6 +41,8 @@ import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -100,6 +102,8 @@ fun PresetIntentScreen(
 
     val filterSpecs = remember(preset) { preset.params.filter { it.group == "filter" } }
     val xhsFilterSpecs = remember(preset) { preset.params.filter { it.group == "xhs_filter" } }
+    val topicSpec = remember(preset) { preset.params.firstOrNull { it.key == "topic_search" && it.type == ParamType.BOOL } }
+    val keywordSpec = remember(preset) { preset.params.firstOrNull { it.key == "keyword" } }
     var renderedFilterGroup = false
     var renderedXhsFilterGroup = false
 
@@ -178,16 +182,23 @@ fun PresetIntentScreen(
                         )
                     }
                     else -> if (spec.isVisible(values)) {
-                        val value = values[spec.key].orEmpty()
-                        val err = errors[spec.key]
-                        ParamSection(
-                            spec = spec,
-                            value = value,
-                            error = err,
-                            zh = zh,
-                            preset = preset,
-                            onValueChange = { next -> updateParam(spec.key, next) },
-                        )
+                        if (topicSpec != null && spec.key == topicSpec.key && keywordSpec != null) {
+                            // Inline topic switch is rendered after the keyword text field below.
+                        } else {
+                            val value = values[spec.key].orEmpty()
+                            val err = errors[spec.key]
+                            ParamSection(
+                                spec = spec,
+                                value = value,
+                                error = err,
+                                zh = zh,
+                                preset = preset,
+                                onValueChange = { next -> updateParam(spec.key, next) },
+                                toggleSpec = if (spec.key == "keyword") topicSpec else null,
+                                toggleValue = topicSpec?.let { values[it.key] ?: it.defaultValue }.orEmpty(),
+                                onToggleChange = { next -> topicSpec?.let { updateParam(it.key, next) } },
+                            )
+                        }
                     }
                 }
             }
@@ -390,6 +401,9 @@ private fun ParamSection(
     zh: Boolean,
     preset: PresetIntent,
     onValueChange: (String) -> Unit,
+    toggleSpec: ParamSpec? = null,
+    toggleValue: String = "",
+    onToggleChange: (String) -> Unit = {},
 ) {
     val trailing: (@Composable () -> Unit)? = if (spec.type == ParamType.MULTILINE_LIST) {
         {
@@ -419,7 +433,48 @@ private fun ParamSection(
         when (spec.type) {
             ParamType.TEXT -> {
                 val isAiPrompt = spec.key == "ai_prompt"
-                Field(value, onValueChange, spec.hint(zh), single = !isAiPrompt, minHeight = if (isAiPrompt) 88 else 44)
+                if (toggleSpec != null) {
+                    val checked = toggleValue.trim().equals("true", ignoreCase = true)
+                    ListRow(first = true) {
+                        Box(Modifier.weight(1f)) {
+                            if (value.isEmpty()) Text(
+                                spec.hint(zh),
+                                style = Type.body,
+                                color = p.tertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            BasicTextField(
+                                value = value,
+                                onValueChange = onValueChange,
+                                singleLine = true,
+                                textStyle = Type.body.copy(color = p.ink),
+                                cursorBrush = SolidColor(p.accent),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Text(
+                            toggleSpec.label(zh),
+                            style = Type.footnote,
+                            color = if (checked) p.accent else p.muted,
+                            maxLines = 1,
+                        )
+                        Switch(
+                            checked = checked,
+                            onCheckedChange = { onToggleChange(if (it) "true" else "false") },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = p.accent,
+                                checkedBorderColor = p.accent,
+                                uncheckedThumbColor = Color.White,
+                                uncheckedTrackColor = p.fill,
+                                uncheckedBorderColor = p.fill,
+                            ),
+                        )
+                    }
+                } else {
+                    Field(value, onValueChange, spec.hint(zh), single = !isAiPrompt, minHeight = if (isAiPrompt) 88 else 44)
+                }
             }
             ParamType.INT -> {
                 val minVal = spec.min ?: 1
@@ -504,6 +559,29 @@ private fun ParamSection(
                             }
                         }
                     }
+                }
+            }
+            ParamType.BOOL -> {
+                val checked = value.trim().equals("true", ignoreCase = true)
+                ListRow(first = true) {
+                    Text(
+                        spec.hint(zh).ifEmpty { spec.label(zh) },
+                        style = Type.body,
+                        color = p.ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = checked,
+                        onCheckedChange = { onValueChange(if (it) "true" else "false") },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = p.accent,
+                            checkedBorderColor = p.accent,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = p.fill,
+                            uncheckedBorderColor = p.fill,
+                        ),
+                    )
                 }
             }
         }

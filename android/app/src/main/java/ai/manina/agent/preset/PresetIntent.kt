@@ -9,6 +9,7 @@ enum class ParamType {
     INT,
     MULTILINE_LIST,
     CHOICE,
+    BOOL,
     ;
 
     companion object {

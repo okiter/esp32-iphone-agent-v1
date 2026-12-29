@@ -205,3 +205,7 @@
   - 根因：合并 `upstream/main` 时删除了仅 `oss` flavor 生效的 `android/app/src/oss/res/xml/network_security_config.xml`（`cleartextTrafficPermitted="true"`），回落到 `main` 的 `false` 配置。
   - 修复：从 `e25c505` 恢复该文件；应用层 `LlmClient.isCleartextAllowed` 仍只放行 localhost / `.local` / RFC1918 / CGNAT 的 `http://`，公网必须 https；`play` flavor 不变。
   - 验证：`android/tools/verify.sh --offline` 通过；aapt2 确认 APK 中 `cleartextTrafficPermitted=true`；部署到红米（0.2.38/vc45，保留数据）后设置页「测试连接」成功（请求 0.03 s / 服务端 0.03 s），无 cleartext 报错。
+- **2026-12-29 小红书搜索留痕：关键字话题搜索开关与多关键字随机挑选**：
+  - 需求：搜索关键字输入框后新增「话题搜索」开关；开启时按话题形式搜索（关键字前加 `#`）；关键字支持中文/英文逗号分隔多个，每次启动意图随机挑选一个。
+  - 实现：`PresetIntent.kt` 新增 `ParamType.BOOL`；`PresetRegistry.kt` 为 `xhs_search_comment` 增加 `topic_search`（默认 `false`，`uiStyle=inline_switch`）并更新关键字提示；`PresetRenderer.kt` 新增 `keywordOptions` 按 `[,，]` 拆分去空，`validate` 校验纯逗号关键字与 BOOL 取值，`render` 支持 `keywordPicker`（默认 `it.random()`）每次渲染随机选一个关键字，`topic_search=true` 时在所选关键字前补 `#`（已带 `#` 不重复添加）并写入 `normalizedParams`/模板 token（`{{keyword}}` 标题、目标与搜索指令全部生效）；`PresetIntentScreen.kt` 将 `topic_search` 渲染为关键字输入框同一行的开关（`Switch`），并支持通用 BOOL 参数渲染。
+  - 单测：`PresetTest.kt` 新增/扩展关键字逗号拆分与校验、每次启动随机选词、话题 `#` 前缀（含已带 `#` 去重、关闭不加 `#`）、`ListVisitTracker` 解析话题关键字、`topic_search` 持久化与重置以及 BOOL 参数 JSON 往返；`android/tools/verify.sh --offline` 通过（319 项单测全绿，0 failures/errors/skipped）。

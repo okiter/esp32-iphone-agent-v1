@@ -24,6 +24,10 @@ object PresetRenderer {
     fun validLines(raw: String): List<String> =
         raw.split(Regex("[;；\\r\\n]+")).map { it.trim() }.filter { it.isNotEmpty() }
 
+    /** Splits comma-separated search keywords (English or Chinese commas), dropping empty items. */
+    fun keywordOptions(raw: String): List<String> =
+        raw.split(Regex("[,，]")).map { it.trim() }.filter { it.isNotEmpty() }
+
     fun defaultValues(preset: PresetIntent): Map<String, String> =
         preset.params.associate { it.key to it.defaultValue }
 
@@ -36,6 +40,10 @@ object PresetRenderer {
             when (spec.type) {
                 ParamType.TEXT -> {
                     if (spec.required && raw.trim().isEmpty()) {
+                        errors[spec.key] = ValidationError.REQUIRED
+                    } else if (preset.id == PresetRegistry.XHS_SEARCH_COMMENT_ID && spec.key == "keyword" &&
+                        keywordOptions(raw).isEmpty()
+                    ) {
                         errors[spec.key] = ValidationError.REQUIRED
                     }
                 }
@@ -66,12 +74,25 @@ object PresetRenderer {
                         errors[spec.key] = ValidationError.INVALID_CHOICE
                     }
                 }
+                ParamType.BOOL -> {
+                    val trimmed = raw.trim().lowercase()
+                    if (trimmed.isEmpty()) {
+                        if (spec.required) errors[spec.key] = ValidationError.REQUIRED
+                    } else if (trimmed != "true" && trimmed != "false") {
+                        errors[spec.key] = ValidationError.INVALID_CHOICE
+                    }
+                }
             }
         }
         return errors
     }
 
-    fun render(preset: PresetIntent, rawValues: Map<String, String>, zh: Boolean = true): RenderedPreset {
+    fun render(
+        preset: PresetIntent,
+        rawValues: Map<String, String>,
+        zh: Boolean = true,
+        keywordPicker: (List<String>) -> String = { it.random() },
+    ): RenderedPreset {
         val errs = validate(preset, rawValues)
         require(errs.isEmpty()) { "Invalid preset parameters for ${preset.id}: $errs" }
 
@@ -84,7 +105,14 @@ object PresetRenderer {
             val visible = spec.isVisible(effective)
             when (spec.type) {
                 ParamType.TEXT -> {
-                    val v = raw.trim()
+                    val v = if (preset.id == PresetRegistry.XHS_SEARCH_COMMENT_ID && spec.key == "keyword") {
+                        val options = keywordOptions(raw).ifEmpty { listOf(raw.trim()) }
+                        val picked = keywordPicker(options)
+                        val topic = (effective["topic_search"] ?: "false").trim().lowercase() == "true"
+                        if (topic) "#" + picked.trimStart('#') else picked
+                    } else {
+                        raw.trim()
+                    }
                     normalized[spec.key] = v
                     tokens[spec.key] = v
                 }
@@ -108,6 +136,11 @@ object PresetRenderer {
                     tokens[spec.key] = v
                     val chosen = spec.choices.firstOrNull { it.value == v }
                     tokens["${spec.key}_label"] = chosen?.label(zh) ?: v
+                }
+                ParamType.BOOL -> {
+                    val v = raw.trim().lowercase().ifEmpty { spec.defaultValue.ifEmpty { "false" }.lowercase() }
+                    normalized[spec.key] = v
+                    tokens[spec.key] = v
                 }
             }
         }

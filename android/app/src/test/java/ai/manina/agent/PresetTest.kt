@@ -2,12 +2,15 @@ package ai.manina.agent
 
 import ai.manina.agent.data.KeyValues
 import ai.manina.agent.preset.PaceProfile
+import ai.manina.agent.preset.ParamType
 import ai.manina.agent.preset.PresetIntent
 import ai.manina.agent.preset.PresetParamStore
 import ai.manina.agent.preset.PresetRegistry
 import ai.manina.agent.preset.PresetRenderer
 import ai.manina.agent.preset.ValidationError
+import ai.manina.agent.run.ListVisitTracker
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,6 +40,8 @@ class PresetTest {
         assertEquals(xhs.params.map { it.visibleWhenKey }, parsed.params.map { it.visibleWhenKey })
         assertEquals(xhs.params.map { it.visibleWhenValue }, parsed.params.map { it.visibleWhenValue })
         assertEquals(xhs.params.map { it.uiStyle }, parsed.params.map { it.uiStyle })
+        assertEquals(ParamType.BOOL, xhs.params.first { it.key == "topic_search" }.type)
+        assertEquals(ParamType.BOOL, parsed.params.first { it.key == "topic_search" }.type)
     }
 
     @Test fun validateCatchesInvalidInputs() {
@@ -179,20 +184,140 @@ class PresetTest {
         assertTrue(rendered.goal.contains("完成(1)"))
     }
 
+    @Test fun keywordSupportsCommaSeparatedListAndValidation() {
+        val xhs = PresetRegistry.xhsSearchComment
+        assertEquals(
+            listOf("攀岩", "露营", "北京攀岩"),
+            PresetRenderer.keywordOptions("攀岩, 露营，北京攀岩,， , "),
+        )
+        val errs = PresetRenderer.validate(
+            xhs,
+            mapOf(
+                "keyword" to " , ,， ",
+                "comment_count" to "5",
+                "comments" to "好棒",
+                "pace" to "human_slow",
+            ),
+        )
+        assertEquals(ValidationError.REQUIRED, errs["keyword"])
+
+        val badBool = PresetRenderer.validate(
+            xhs,
+            mapOf(
+                "keyword" to "攀岩",
+                "comment_count" to "5",
+                "comments" to "好棒",
+                "topic_search" to "yes",
+                "pace" to "human_slow",
+            ),
+        )
+        assertEquals(ValidationError.INVALID_CHOICE, badBool["topic_search"])
+    }
+
+    @Test fun renderPicksOneKeywordFromCommaListPerLaunch() {
+        val xhs = PresetRegistry.xhsSearchComment
+        val rendered = PresetRenderer.render(
+            xhs,
+            mapOf(
+                "keyword" to "攀岩, 露营，北京攀岩",
+                "comment_count" to "5",
+                "comments" to "好棒",
+                "pace" to "human_slow",
+            ),
+            zh = true,
+            keywordPicker = { it.last() },
+        )
+        assertEquals("北京攀岩", rendered.normalizedParams["keyword"])
+        assertTrue(rendered.displayTitle.contains("关键词：北京攀岩"))
+        assertTrue(rendered.goal.contains("- 搜索关键字：北京攀岩"))
+        assertTrue(rendered.goal.contains("在搜索框输入「北京攀岩」并确认搜索"))
+        assertFalse(rendered.goal.contains("露营"))
+
+        val seen = (0 until 30).map {
+            PresetRenderer.render(
+                xhs,
+                mapOf(
+                    "keyword" to "攀岩,露营,北京攀岩",
+                    "comment_count" to "5",
+                    "comments" to "好棒",
+                    "pace" to "human_slow",
+                ),
+                zh = true,
+            ).normalizedParams["keyword"]
+        }.toSet()
+        assertTrue(seen.all { it in setOf("攀岩", "露营", "北京攀岩") })
+        assertTrue("expected random keyword selection across launches, got $seen", seen.size >= 2)
+    }
+
+    @Test fun topicSearchSwitchPrefixesHashInRenderedGoal() {
+        val xhs = PresetRegistry.xhsSearchComment
+        val topic = PresetRenderer.render(
+            xhs,
+            mapOf(
+                "keyword" to "攀岩, 露营",
+                "topic_search" to "true",
+                "comment_count" to "5",
+                "comments" to "好棒",
+                "pace" to "human_slow",
+            ),
+            zh = true,
+            keywordPicker = { it.first() },
+        )
+        assertEquals("#攀岩", topic.normalizedParams["keyword"])
+        assertTrue(topic.displayTitle.contains("关键词：#攀岩"))
+        assertTrue(topic.goal.contains("- 搜索关键字：#攀岩"))
+        assertTrue(topic.goal.contains("在搜索框输入「#攀岩」并确认搜索"))
+
+        val alreadyHash = PresetRenderer.render(
+            xhs,
+            mapOf(
+                "keyword" to "#攀岩",
+                "topic_search" to "true",
+                "comment_count" to "5",
+                "comments" to "好棒",
+                "pace" to "human_slow",
+            ),
+            zh = true,
+            keywordPicker = { it.first() },
+        )
+        assertEquals("#攀岩", alreadyHash.normalizedParams["keyword"])
+
+        val off = PresetRenderer.render(
+            xhs,
+            mapOf(
+                "keyword" to "攀岩",
+                "topic_search" to "false",
+                "comment_count" to "5",
+                "comments" to "好棒",
+                "pace" to "human_slow",
+            ),
+            zh = true,
+            keywordPicker = { it.first() },
+        )
+        assertEquals("攀岩", off.normalizedParams["keyword"])
+        assertFalse(off.displayTitle.contains("#"))
+
+        val tracker = ListVisitTracker.forPresetGoal(topic.goal)
+        assertEquals("#攀岩", tracker.searchKeyword)
+    }
+
     @Test fun paramStorePersistsAndResets() {
         val store = PresetParamStore(MemoryKeyValues())
         val xhs = PresetRegistry.xhsSearchComment
 
         val initial = store.load(xhs)
         assertEquals("5", initial["comment_count"])
+        assertEquals("false", initial["topic_search"])
 
-        store.save(xhs.id, initial + ("keyword" to "手冲咖啡") + ("comment_count" to "8"))
+        store.save(xhs.id, initial + ("keyword" to "手冲咖啡,挂耳咖啡") + ("comment_count" to "8") + ("topic_search" to "true"))
         val reloaded = store.load(xhs)
-        assertEquals("手冲咖啡", reloaded["keyword"])
+        assertEquals("手冲咖啡,挂耳咖啡", reloaded["keyword"])
         assertEquals("8", reloaded["comment_count"])
+        assertEquals("true", reloaded["topic_search"])
 
         val afterReset = store.reset(xhs)
         assertEquals("露营装备推荐", afterReset["keyword"])
         assertEquals("5", afterReset["comment_count"])
+        assertEquals("false", afterReset["topic_search"])
     }
 }
