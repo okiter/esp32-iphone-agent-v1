@@ -2262,10 +2262,10 @@ class ListVisitTrackerTest {
             targetCount = 1,
             commentPool = listOf("主评论"),
             replyCustomers = true,
-            replyInclude = listOf("求链接", "多少钱"),
-            replyExclude = listOf("广告", "同行"),
-            replyMode = "fixed",
-            replyPool = listOf("回复一", "回复二"),
+            replyMappings = listOf(
+                ListVisitTracker.ReplyMapping("求链接", listOf("回复一")),
+                ListVisitTracker.ReplyMapping("多少钱", listOf("回复二")),
+            ),
             replyMaxPerNote = 0,
             replyMaxScreens = 0,
             scriptedFlow = true,
@@ -2281,11 +2281,10 @@ class ListVisitTrackerTest {
         val comments = listOf(
             line("共 5 条评论", 20, 120, 150),
             line("作者", 80, 520, 40, 24),
-            line("求链接哪里买", 100, 570, 200),
-            line("同行 求链接", 100, 650, 200),
-            line("@求链接", 100, 730, 120),
-            line("广告多少钱", 100, 810, 150),
-            line("多少钱呀", 100, 890, 150),
+            line("求链接哪里买", 100, 570, 200), // author comment -> skipped by author badge above
+            line("@求链接", 100, 650, 120), // pure @ mention -> skipped
+            line("随便看看", 100, 730, 150), // no mapping keyword -> skipped
+            line("多少钱呀", 100, 810, 150),
         )
         tracker.observeScreenLines(comments)
         assertEquals(ListVisitTracker.ReplyStage.BROWSING, tracker.replyStage)
@@ -2345,7 +2344,398 @@ class ListVisitTrackerTest {
         tracker.finishReplyBrowsing()
         assertEquals(ListVisitTracker.ReplyStage.FINISHING, tracker.replyStage)
         assertNull(tracker.guardDone())
-        assertTrue(tracker.promptSection().contains("回复目标客户评论阶段已结束"))
+        assertTrue(tracker.promptSection().contains("回复一级评论阶段已结束"))
+    }
+
+    @Test fun replySkipsSameTargetWhenOcrMisreadsOneCharacterAfterReply() {
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("主评论"),
+            replyCustomers = true,
+            replyMappings = listOf(
+                ListVisitTracker.ReplyMapping("老师", listOf("老师这边可以帮你留意～")),
+                ListVisitTracker.ReplyMapping("二开", listOf("二开有消息第一时间通知你～")),
+            ),
+            replyMaxPerNote = 0,
+            replyMaxScreens = 0,
+            scriptedFlow = true,
+        )
+        markMainCommentSent(tracker)
+        tracker.observeScreenLines(
+            listOf(
+                line("共 10 条评论", 20, 120, 150),
+                line("老师你几排呀这个", 100, 430, 250),
+                line("二开什么时候呀", 100, 620, 220),
+                line("回复", 100, 670, 50, 24),
+            ),
+        )
+        assertEquals("老师你几排呀这个", tracker.targetComment)
+        tracker.observeScreenTexts(listOf("回复 @小值钱77", "发送"))
+        tracker.onAction(Action("type", text = "老师这边可以帮你留意～"), changed = true)
+        // Redmi 0847defc step 14: after replying, ML Kit read 「呀」 as 「吁」 on the next frame.
+        tracker.observeScreenLines(
+            listOf(
+                line("共 11 条评论", 20, 120, 150),
+                line("老师你几排吁这个", 100, 180, 250),
+                line("二开什么时候呀", 100, 620, 220),
+                line("回复", 100, 670, 50, 24),
+            ),
+        )
+        tracker.onAction(Action("tap", 889, 520), changed = true, majorChange = true, stepText = "点击红色发送按钮")
+        assertEquals(1, tracker.repliesForNote)
+        assertEquals(1, tracker.repliedCommentTexts.size)
+        assertEquals("二开什么时候呀", tracker.targetComment)
+    }
+
+    @Test fun replySkipsOwnCommentAndRepliedTargetAcrossOcrVariants() {
+        val main = "薛之谦昆明演唱会期待住了！"
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf(main),
+            replyCustomers = true,
+            replyMappings = listOf(
+                ListVisitTracker.ReplyMapping("老师", listOf("老师这边可以帮你留意～")),
+                ListVisitTracker.ReplyMapping("二开", listOf("二开有消息第一时间通知你～")),
+                ListVisitTracker.ReplyMapping("三开", listOf("三开有消息第一时间同步你～")),
+            ),
+            replyMaxPerNote = 0,
+            replyMaxScreens = 0,
+            scriptedFlow = true,
+        )
+        markMainCommentSent(tracker, main)
+        tracker.observeScreenLines(
+            listOf(
+                line("共 13 条评论", 20, 120, 150),
+                line("小红书6B26C2B4", 80, 300, 150, 24),
+                line(main, 100, 330, 250),
+                line("刚刚 四川 回复", 100, 370, 150, 24),
+                line("小值钱77", 80, 500, 120, 24),
+                line("老师你几排呀这个", 100, 530, 250),
+                line("3天前 广东 回复", 100, 570, 150, 24),
+                line("二开什么时候呀", 100, 650, 220),
+                line("三开什么时候呀", 100, 730, 220),
+            ),
+        )
+        assertEquals("老师你几排呀这个", tracker.targetComment)
+        tracker.observeScreenTexts(listOf("回复 @小值钱77", "发送"))
+        tracker.onAction(Action("type", text = "老师这边可以帮你留意～"), changed = true)
+        // Redmi 56264e8d: after replying and swiping, OCR read the older own main comment with two errors and the
+        // replied target with a third variant; both must be skipped without conflating 二开 with 三开.
+        tracker.observeScreenLines(
+            listOf(
+                line("共 14 条评论", 20, 120, 150),
+                line("老师你几持排呀这个", 100, 180, 250),
+                line("3天前 广东 回复", 100, 220, 150, 24),
+                line("薛之谦嫌昆明濱唱会期待住了!", 100, 500, 280),
+                line("6分钟前 四川 回复", 100, 540, 150, 24),
+                line("二开什么时候呀", 100, 650, 220),
+                line("三开什么时候呀", 100, 730, 220),
+            ),
+        )
+        tracker.onAction(Action("tap", 889, 520), changed = true, majorChange = true, stepText = "点击红色发送按钮")
+        assertEquals(1, tracker.repliesForNote)
+        assertEquals("二开什么时候呀", tracker.targetComment)
+
+        tracker.observeScreenTexts(listOf("回复 @用户B", "发送"))
+        tracker.onAction(Action("type", text = "二开有消息第一时间通知你～"), changed = true)
+        tracker.observeScreenLines(
+            listOf(
+                line("共 15 条评论", 20, 120, 150),
+                line("二开什么时候呀", 100, 180, 220),
+                line("3天前 广东 回复", 100, 220, 150, 24),
+                line("三开什么时候呀", 100, 300, 220),
+                line("3天前 广东 回复", 100, 340, 150, 24),
+            ),
+        )
+        tracker.onAction(Action("tap", 889, 520), changed = true, majorChange = true, stepText = "点击红色发送按钮")
+        assertEquals(2, tracker.repliesForNote)
+        assertEquals("三开什么时候呀", tracker.targetComment)
+    }
+
+    @Test fun replyRestoresMatchedTargetWhenOcrBrieflyMissesReplySheet() {
+        val target = "充电宝如果不是3c的能带吗?"
+        val other = "主播,充电宝有容量限定吗(2w毫安的能不能带)"
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("主评论"),
+            replyCustomers = true,
+            replyMappings = listOf(
+                ListVisitTracker.ReplyMapping("能带", listOf("能带的话可以私信我～", "想一起进场可以私信我～")),
+            ),
+            replyMaxPerNote = 0,
+            replyMaxScreens = 0,
+            scriptedFlow = true,
+        )
+        markMainCommentSent(tracker)
+        tracker.observeScreenLines(
+            listOf(
+                line("共 27 条评论", 20, 120, 150),
+                line("弥小弥", 80, 800, 120, 24),
+                line(target, 100, 830, 280),
+                line("12-21 云南 回复", 100, 870, 180, 24),
+                line(other, 100, 930, 320),
+                line("12-21 云南 回复", 100, 970, 180, 24),
+            ),
+        )
+        assertEquals(target, tracker.targetComment)
+        // Redmi step 109-110: while the reply sheet is open, OCR misses its placeholder/send text for one frame;
+        // the candidate scan sees only the dimmed list and clears currentTargetComment.
+        tracker.observeScreenLines(
+            listOf(
+                line("共 27 条评论", 20, 120, 150),
+                line("有成功带入拍立得的友友吗", 100, 500, 250),
+            ),
+        )
+        assertNull(tracker.targetComment)
+        // Next frame OCR recognizes the reply sheet; the remembered target is restored for tracking/dedupe.
+        tracker.observeScreenTexts(listOf("回复 @弥小弥:", "发送"))
+        assertEquals(ListVisitTracker.ReplyStage.COMPOSING, tracker.replyStage)
+        assertEquals(target, tracker.targetComment)
+        tracker.onAction(Action("type", text = "能带的话可以私信我～"), changed = true)
+        tracker.observeScreenLines(
+            listOf(
+                line("共 28 条评论", 20, 120, 150),
+                line(target, 100, 800, 280),
+                line("12-21 云南 回复", 100, 840, 180, 24),
+                line(other, 100, 900, 320),
+                line("12-21 云南 回复", 100, 940, 180, 24),
+            ),
+        )
+        tracker.onAction(Action("tap", 893, 528), changed = true, majorChange = true, stepText = "点击红色发送按钮")
+        assertEquals(ListVisitTracker.ReplyStage.BROWSING, tracker.replyStage)
+        assertEquals(1, tracker.repliesForNote)
+        assertEquals(listOf(target), tracker.repliedCommentTexts)
+        assertEquals(other, tracker.targetComment)
+    }
+
+    @Test fun replyBlocksModelTypingIntoReplySheetWithNoMatchedTarget() {
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("主评论"),
+            replyCustomers = true,
+            replyMappings = listOf(ListVisitTracker.ReplyMapping("老师", listOf("老师这边可以帮你留意～"))),
+            replyMaxPerNote = 0,
+            replyMaxScreens = 0,
+            scriptedFlow = true,
+        )
+        markMainCommentSent(tracker)
+        tracker.observeScreenLines(
+            listOf(
+                line("共 5 条评论", 20, 120, 150),
+                line("普通评论", 100, 500, 180),
+                line("12-21 云南 回复", 100, 540, 180, 24),
+            ),
+        )
+        assertNull(tracker.targetComment)
+        tracker.observeScreenTexts(listOf("回复 @弥小弥:", "发送"))
+        assertEquals(ListVisitTracker.ReplyStage.COMPOSING, tracker.replyStage)
+        assertNull(tracker.targetComment)
+        // Model-opened reply sheet with no matched target must not accept typing (would send an unrecorded reply).
+        val blocked = tracker.guard(Action("type"), "回复")
+        assertNotNull(blocked)
+        assertTrue(blocked!!.startsWith(ListVisitTracker.REPLY_PENDING_PREFIX))
+
+        // Closing the sheet and tapping a real target still replies once with the right mapping.
+        tracker.onAction(Action("back"), changed = true, majorChange = true, stepText = "返回")
+        assertEquals(ListVisitTracker.ReplyStage.BROWSING, tracker.replyStage)
+        tracker.observeScreenLines(
+            listOf(
+                line("共 5 条评论", 20, 120, 150),
+                line("老师能帮忙吗", 100, 500, 200),
+                line("12-21 云南 回复", 100, 540, 180, 24),
+            ),
+        )
+        assertEquals("老师能帮忙吗", tracker.targetComment)
+    }
+
+    @Test fun replySkipsAllWrappedLinesOfSameCommentAfterReplying() {
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("主评论"),
+            replyCustomers = true,
+            replyMappings = listOf(
+                ListVisitTracker.ReplyMapping("能带", listOf("能带的话可以私信我～")),
+                ListVisitTracker.ReplyMapping("老师", listOf("老师这边可以帮你留意～")),
+            ),
+            replyMaxPerNote = 0,
+            replyMaxScreens = 0,
+            scriptedFlow = true,
+        )
+        markMainCommentSent(tracker)
+        val lines = listOf(
+            line("共 240 条评论", 20, 120, 150),
+            line("开无轨列车的青提", 84, 596, 180, 24),
+            line("这个荧光棒能带吗是很久之前dsp的手灯了，怕不", 84, 640, 420, 28),
+            line("能带", 84, 674, 80, 28),
+            line("3天前 云南 回复", 84, 716, 180, 24),
+            line("老师能帮忙吗", 84, 800, 180, 28),
+            line("3天前 云南 回复", 84, 844, 180, 24),
+        )
+        tracker.observeScreenLines(lines)
+        assertEquals("这个荧光棒能带吗是很久之前dsp的手灯了，怕不", tracker.targetComment)
+        tracker.observeScreenTexts(listOf("回复 @开无轨列车的青提:", "发送"))
+        assertEquals(ListVisitTracker.ReplyStage.COMPOSING, tracker.replyStage)
+        tracker.onAction(Action("type", text = "能带的话可以私信我～"), changed = true)
+        tracker.observeScreenLines(lines)
+        tracker.onAction(Action("tap", 893, 528), changed = true, majorChange = true, stepText = "点击红色发送按钮")
+        assertEquals(1, tracker.repliesForNote)
+        assertTrue(tracker.repliedCommentTexts.contains("这个荧光棒能带吗是很久之前dsp的手灯了，怕不能带"))
+        assertTrue(tracker.repliedCommentTexts.contains("这个荧光棒能带吗是很久之前dsp的手灯了，怕不"))
+        // Redmi 8d75233e: both wrapped fragment lines matched 能带, so the second line was replied to again.
+        assertEquals("老师能帮忙吗", tracker.targetComment)
+        tracker.observeScreenLines(
+            listOf(
+                line("共 240 条评论", 20, 120, 150),
+                line("这个荧光棒能带吗是很久之前dsp的手灯了，怕不", 84, 400, 420, 28),
+                line("3天前 云南 回复", 84, 440, 180, 24),
+            ),
+        )
+        assertNull(tracker.targetComment)
+    }
+
+    @Test fun discardCurrentTargetMarksOcrLineHandledWithoutCountingReply() {
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("主评论"),
+            replyCustomers = true,
+            replyMappings = listOf(ListVisitTracker.ReplyMapping("唱", listOf("想听现场可以私信我～"))),
+            replyMaxPerNote = 0,
+            replyMaxScreens = 0,
+            scriptedFlow = true,
+        )
+        markMainCommentSent(tracker)
+        val lines = listOf(
+            line("共 39 条评论", 20, 120, 150),
+            line("薛之谦万兽之王巡回演唱会", 100, 400, 260),
+        )
+        tracker.observeScreenLines(lines)
+        assertEquals("薛之谦万兽之王巡回演唱会", tracker.targetComment)
+        tracker.discardCurrentTarget()
+        assertEquals(0, tracker.repliesForNote)
+        assertNull(tracker.targetComment)
+        tracker.observeScreenLines(lines)
+        assertNull(tracker.targetComment)
+        assertEquals(0, tracker.repliesForNote)
+    }
+
+    @Test fun replySkipsLongCommentAcrossMultipleOcrMisreads() {
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("主评论"),
+            replyCustomers = true,
+            replyMappings = listOf(ListVisitTracker.ReplyMapping("求", listOf("求票可以私信我聊聊～"))),
+            replyMaxPerNote = 0,
+            replyMaxScreens = 0,
+            scriptedFlow = true,
+        )
+        markMainCommentSent(tracker)
+        val frame0 = listOf(
+            line("共 27 条评论", 20, 120, 150),
+            line("有设有27号d区26a下和26b下的呀,求求求艷參", 100, 500, 360),
+            line("3天前 云南 回复", 100, 540, 180, 24),
+        )
+        tracker.observeScreenLines(frame0)
+        assertEquals("有设有27号d区26a下和26b下的呀,求求求艷參", tracker.targetComment)
+        tracker.observeScreenTexts(listOf("回复 @用户A:", "发送"))
+        tracker.onAction(Action("type", text = "求票可以私信我聊聊～"), changed = true)
+        tracker.observeScreenLines(frame0)
+        tracker.onAction(Action("tap", 893, 528), changed = true, majorChange = true, stepText = "点击红色发送按钮")
+        assertEquals(1, tracker.repliesForNote)
+        // Redmi db1d9a5e: swiping re-read the same long comment with three different OCR variants.
+        tracker.observeScreenLines(
+            listOf(
+                line("共 28 条评论", 20, 120, 150),
+                line("有没设有27号d区26a下和26b下的吁,求求求熱總", 100, 300, 360),
+                line("3天前 云南 回复", 100, 340, 180, 24),
+                line("有设有27号d区26a下和26b下的吁,求求求廳8", 100, 420, 360),
+                line("3天前 云南 回复", 100, 460, 180, 24),
+            ),
+        )
+        assertNull(tracker.targetComment)
+    }
+
+    @Test fun replyDoesNotTreatMetaRowAndNextAtMentionCommentAsReplyInput() {
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("主评论"),
+            replyCustomers = true,
+            replyMappings = listOf(ListVisitTracker.ReplyMapping("老师", listOf("老师这边可以帮你留意～"))),
+            replyMaxPerNote = 0,
+            replyMaxScreens = 0,
+            scriptedFlow = true,
+        )
+        markMainCommentSent(tracker)
+        tracker.observeScreenLines(
+            listOf(
+                line("共 12 条评论", 20, 120, 150),
+                line("老师这边可以帮你留意～", 125, 400, 220),
+                line("刚刚 四川 回复", 125, 440, 160, 24),
+                line("画不圆的圈", 84, 520, 120, 24),
+                line("哇哇哇", 84, 550, 100),
+                line("5小时前 云南 回复", 84, 590, 170, 24),
+                line("Luvletter", 84, 640, 120, 24),
+                line("@难道我不是一个温良的入吗 绿绿的是哪首", 84, 670, 300),
+                line("5小时前 江苏 回复", 84, 710, 170, 24),
+            ),
+            540,
+            1170,
+        )
+        assertEquals(ListVisitTracker.ReplyStage.BROWSING, tracker.replyStage)
+        assertFalse(tracker.isReplySheetOpen)
+        assertNull(tracker.targetComment)
+        assertTrue(tracker.guard(Action("back"), "返回")!!.startsWith(ListVisitTracker.REPLY_PENDING_PREFIX))
+        // A real reply sheet placeholder still switches to COMPOSING.
+        tracker.observeScreenTexts(listOf("回复 @Luvletter:", "发送"))
+        assertEquals(ListVisitTracker.ReplyStage.COMPOSING, tracker.replyStage)
+        assertTrue(tracker.isReplySheetOpen)
+    }
+
+    @Test fun replySkipsLongCommentWhenOcrMisreadsDifferentCharactersOnNextFrame() {
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("主评论"),
+            replyCustomers = true,
+            replyMappings = listOf(ListVisitTracker.ReplyMapping("老师", listOf("老师这边可以帮你留意～"))),
+            replyMaxPerNote = 0,
+            replyMaxScreens = 0,
+            scriptedFlow = true,
+        )
+        markMainCommentSent(tracker)
+        val frame0 = listOf(
+            line("共 155 条评论", 20, 120, 150),
+            line("好帅呵薛老师,帅哥就是要穿西裝啊啊啊么", 100, 500, 360),
+            line("昨天 下午1:51 湖北 回复", 100, 540, 200, 24),
+        )
+        tracker.observeScreenLines(frame0)
+        assertEquals("好帅呵薛老师,帅哥就是要穿西裝啊啊啊么", tracker.targetComment)
+        tracker.observeScreenTexts(listOf("回复 @用户A:", "发送"))
+        tracker.onAction(Action("type", text = "老师这边可以帮你留意～"), changed = true)
+        tracker.observeScreenLines(frame0)
+        tracker.onAction(Action("tap", 893, 528), changed = true, majorChange = true, stepText = "点击红色发送按钮")
+        assertEquals(1, tracker.repliesForNote)
+        // Redmi 655f631b: four OCR misreads on the next frame were still the same replied comment.
+        tracker.observeScreenLines(
+            listOf(
+                line("共 156 条评论", 20, 120, 150),
+                line("9好帅啊薛老师,帅哥就是要穿西装啊啊啊鱼", 100, 300, 360),
+                line("昨天 下午1:51 湖北 回复", 100, 340, 200, 24),
+                line("老师内眼这么近吗k区第一排好爽", 100, 420, 360),
+                line("昨天 下午1:51 湖北 回复", 100, 460, 200, 24),
+            ),
+        )
+        assertEquals("老师内眼这么近吗k区第一排好爽", tracker.targetComment)
+        tracker.observeScreenTexts(listOf("回复 @用户B:", "发送"))
+        tracker.onAction(Action("type", text = "老师这边可以帮你留意～"), changed = true)
+        tracker.observeScreenLines(
+            listOf(
+                line("共 157 条评论", 20, 120, 150),
+                line("老师肉眼这么近吗 配第一排好爽", 100, 300, 360),
+                line("昨天 下午1:51 湖北 回复", 100, 340, 200, 24),
+            ),
+        )
+        tracker.onAction(Action("tap", 893, 528), changed = true, majorChange = true, stepText = "点击红色发送按钮")
+        assertEquals(2, tracker.repliesForNote)
+        assertNull(tracker.targetComment)
     }
 
     @Test fun replyMaxScreensStopsAtLimitAndZeroMeansUnlimitedUntilBottom() {
@@ -2353,9 +2743,7 @@ class ListVisitTrackerTest {
             targetCount = 1,
             commentPool = listOf("主评论"),
             replyCustomers = true,
-            replyInclude = listOf("求链接"),
-            replyMode = "fixed",
-            replyPool = listOf("回复"),
+            replyMappings = listOf(ListVisitTracker.ReplyMapping("求链接", listOf("回复"))),
             replyMaxPerNote = 0,
             replyMaxScreens = 1,
             scriptedFlow = true,
@@ -2377,9 +2765,7 @@ class ListVisitTrackerTest {
             targetCount = 1,
             commentPool = listOf("主评论"),
             replyCustomers = true,
-            replyInclude = listOf("求链接"),
-            replyMode = "fixed",
-            replyPool = listOf("回复"),
+            replyMappings = listOf(ListVisitTracker.ReplyMapping("求链接", listOf("回复"))),
             replyMaxPerNote = 0,
             replyMaxScreens = 0,
             scriptedFlow = true,
@@ -2408,10 +2794,10 @@ class ListVisitTrackerTest {
             targetCount = 1,
             commentPool = listOf(main),
             replyCustomers = true,
-            replyInclude = listOf("链接", "请问"),
-            replyExclude = listOf("广告"),
-            replyMode = "fixed",
-            replyPool = listOf("回复"),
+            replyMappings = listOf(
+                ListVisitTracker.ReplyMapping("链接", listOf("泛链接回复")),
+                ListVisitTracker.ReplyMapping("求链接", listOf("精准回复A", "精准回复B")),
+            ),
             replyMaxPerNote = 1,
             replyMaxScreens = 3,
             scriptedFlow = true,
@@ -2433,14 +2819,12 @@ class ListVisitTrackerTest {
         assertEquals("顶层 求链接吗", tracker.targetComment)
     }
 
-    @Test fun replyAiModeAllowsTypingOnlyWhileReplySheetOpen() {
+    @Test fun replyDetectsCommentSectionFromReplyMetaRowsWhenHeaderIsMisread() {
         val tracker = ListVisitTracker(
             targetCount = 1,
             commentPool = listOf("主评论"),
             replyCustomers = true,
-            replyInclude = listOf("求链接"),
-            replyMode = "ai",
-            replyAiPrompt = "礼貌回应并引导私信",
+            replyMappings = listOf(ListVisitTracker.ReplyMapping("帐篷", listOf("回复一", "回复二"))),
             replyMaxPerNote = 1,
             replyMaxScreens = 3,
             scriptedFlow = true,
@@ -2448,18 +2832,65 @@ class ListVisitTrackerTest {
         markMainCommentSent(tracker)
         tracker.observeScreenLines(
             listOf(
-                line("共 2 条评论", 20, 120, 150),
-                line("求链接哪里买", 100, 500, 200),
-                line("回复", 100, 560, 50, 24),
+                line("共 95 条评伦", 20, 120, 150), // OCR misread of 评论
+                line("哈哈哈321 浪漫吗", 80, 450, 180),
+                line("12-20 浙江 回复", 80, 500, 160, 24),
+                line("Boneless 没有气垫行吗", 80, 600, 200),
+                line("7天前 浙江 回复", 80, 650, 160, 24),
+                line("冰麒灵 这帐篷三胞胎啊", 80, 720, 200),
+                line("12-19 浙江 回复", 80, 770, 160, 24),
             ),
         )
+        assertEquals(ListVisitTracker.ReplyStage.BROWSING, tracker.replyStage)
+        assertEquals(1, tracker.replyScreens)
+        assertEquals("冰麒灵 这帐篷三胞胎啊", tracker.targetComment)
+    }
+
+    @Test fun replyKeywordModePicksRandomMappingReplyAndSkipsUnmappedComments() {
+        var pickedFrom: List<String>? = null
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("主评论"),
+            replyCustomers = true,
+            replyMappings = listOf(
+                ListVisitTracker.ReplyMapping("链接", listOf("泛链接回复")),
+                ListVisitTracker.ReplyMapping("求链接", listOf("精准回复A", "精准回复B")),
+                ListVisitTracker.ReplyMapping("多少钱", listOf("价格回复A", "价格回复B")),
+            ),
+            replyPicker = { replies ->
+                pickedFrom = replies
+                replies.last()
+            },
+            replyMaxPerNote = 1,
+            replyMaxScreens = 3,
+            scriptedFlow = true,
+        )
+        // Longest matching keyword wins (求链接 over 链接); no matching keyword -> null.
+        assertEquals("精准回复B", tracker.nextReplyForComment("求链接哪里买"))
+        assertEquals(listOf("精准回复A", "精准回复B"), pickedFrom)
+        assertEquals("价格回复B", tracker.nextReplyForComment("这个多少钱"))
+        assertNull(tracker.nextReplyForComment("只是普通评论"))
+
+        markMainCommentSent(tracker)
+        tracker.observeScreenLines(
+            listOf(
+                line("共 3 条评论", 20, 120, 150),
+                line("问问这个", 100, 430, 180),
+                line("回复", 100, 480, 50, 24),
+                line("求链接哪里买", 100, 530, 200),
+                line("回复", 100, 580, 50, 24),
+            ),
+        )
+        // 「问问这个」 has no mapping keyword, so it is skipped.
         assertEquals("求链接哪里买", tracker.targetComment)
-        // Fixed pool is empty, so no Scripted.Type is produced for AI replies.
-        assertNull(tracker.takeScripted())
         tracker.observeScreenTexts(listOf("回复 @用户A", "发送"))
         assertEquals(ListVisitTracker.ReplyStage.COMPOSING, tracker.replyStage)
-        assertNull(tracker.guard(Action("type"), "输入AI回复"))
-        tracker.onAction(Action("type", text = "你好，可以私信我详细聊聊"), changed = true)
+        assertNull(tracker.guard(Action("type"), "输入关键字匹配回复"))
+        val scripted = tracker.takeScripted()
+        assertEquals(ListVisitTracker.Scripted.Type("精准回复B", reply = true), scripted)
+        assertTrue(tracker.promptSection().contains("关键字匹配"))
+        assertTrue(tracker.promptSection().contains("求链接"))
+        tracker.onAction(Action("type", text = "精准回复B"), changed = true)
         assertTrue(tracker.promptSection().contains("回复已输入"))
         assertNull(tracker.takeScripted()) // SEND_TEXT not learned yet -> model taps Send
         tracker.onAction(Action("tap", 889, 520), changed = true, majorChange = true, stepText = "点击红色发送按钮")

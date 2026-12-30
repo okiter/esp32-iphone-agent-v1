@@ -246,3 +246,62 @@
   - 修复后验证：`android/tools/verify.sh --offline` 通过（`VERIFY SUCCEEDED: tasks=assembleOssDebug testOssDebugUnitTest`，327 项单测全绿，0 failures/errors/skipped）；重新部署到红米后第 2 轮真机（轨迹 `012cd42c`，测试包含词追加 `吗,帐篷` 以命中真实顶层评论）：`status=done`，21 步 / 218 s，2/2 主评论完成 + 2 条目标评论回复（第 1 篇目标 `整个公园最好看的帐篷`，回复话术1；第 2 篇目标 `为什么你的帐篷不皱`，回复话术2；截图确认评论区 `共 10 条 → 11 条`、`共 56 条 → 57 条`，回复挂载在目标顶层评论下；自己的主评论「请问这套装备链接能分享一下吗？」与作者/楼中楼均未回复；回复未计入目标评论条数）。
   - 受限笔记真机复测（轨迹 `4949ae57`，关键词 `上海爬山` 话题搜索开、目标 4 条、回复关闭）：第 14 步打开受限笔记「余山｜遇一场山间云雾…」（底部「暂不支持发评」），第 15 步自动 `TAP 跳过不可展示笔记` 点击左上角 `<` 返回列表（`changed=true`），随后继续打开下一篇并完成第 4 条评论；`status=done`，29 步 / 348 s，`answer=已完成 4/4 条笔记评论。`；截图确认受限提示页与自动返回箭头点击。
   - 清理：红米意图参数已恢复原备份（关键字 `露营装备推荐`、目标 5 条、回复开关关闭），推送的临时参数文件已从设备 `/data/local/tmp` 删除；本轮真机运行记录保留在应用历史中；代码未提交。
+- **2026-12-29 调整「回复目标客户评论」区块布局（折叠样式与位置）**：
+  - 需求：将「回复目标客户评论」整块改为类似「小红书搜索筛选」的折叠布局，展开后才显示回复表单；整块放在「表情」下方、「操作速度档位」上方。
+  - 实现：`PresetRegistry.kt` 将 `reply` 分组参数移到 `emoji` 分组之后、`pace` 之前；`PresetIntentScreen.kt` 新增 `replyExpanded` 状态与 `CollapsibleReplySection`（`Section` 标题「回复目标客户评论（可选）」+ `ExpandToggleChip` 展开/收起；收起态显示「当前：未开启（点击展开可设置）」或「已开启 · 目标客户包含词：…」摘要；展开态先显示开关行，再按 `isVisible` 渲染回复字段并展示校验错误）；`strings_presets.xml` 中英文新增 `preset_group_reply`、`preset_reply_off`、`preset_reply_on_summary`。
+  - 验证：`PresetTest` 增加参数分组顺序断言（emoji < reply < pace）；`android/tools/verify.sh --offline` 通过（`VERIFY SUCCEEDED: tasks=assembleOssDebug testOssDebugUnitTest`，327 项单测全绿）；部署到红米后 UI 实测顺序为「表情」→「回复目标客户评论（可选）」折叠行 →「操作速度档位」，展开后显示开关与回复表单，开启开关后字段出现、收起摘要显示「已开启 · 目标客户包含词：…」。测试未修改意图已保存参数。
+- **2026-12-29 回复方式「AI根据评论生成」替换为「关键字匹配」**：
+  - 需求：回复方式改为 `fixed`（多条固定回复随机/轮换）与 `keyword`（关键字匹配）；选择关键字匹配时显示多行文本框，每行格式 `关键字｜回复内容1，回复内容2`（一行代表一个关键字对应多条回复内容），评论命中关键字时从对应多条回复内容中随机挑选一条。
+  - 实现：
+    - `PresetRegistry.kt`：`reply_mode` 选项 `ai` 替换为 `keyword`「关键字匹配」；移除 `reply_ai_prompt`，新增 `reply_keyword_map`（TEXT 多行，`keyword` 模式可见且必填；支持全角 `｜`/半角 `|`，多条回复用中英文逗号分隔，单条回复内避免逗号；提供 3 行默认示例）。
+    - `PresetRenderer.kt`：新增 `ValidationError.INVALID_FORMAT`、`parseReplyKeywordLine`/`replyKeywordMap`/`replyKeywordMapValid`；`reply_keyword_map` 非空但存在非法行时报 `INVALID_FORMAT`；关键字模式 header 渲染「回复内容生成模式：关键字匹配」及编号映射行；回复流程说明同步改为关键字匹配随机选用；修复默认回复内容含中文逗号会被拆分的隐患。
+    - `ListVisitTracker.kt`：新增 `ReplyMapping` 数据类与 `replyMappings`/`replyPicker` 构造参数；`forPresetGoal` 解析模式与映射行；关键字模式下候选评论还必须命中至少一个映射关键字（未命中映射关键字的评论跳过）；多条关键字命中时取最长关键字（等长取配置顺序靠前）；`nextReplyForComment`/`replyTextForTarget` 用注入的 `replyPicker`（默认 `it.random()`）从对应回复列表随机挑选一条；固定模式保持话术池轮换。
+    - `PresetIntentScreen.kt`：`reply_keyword_map` 以多行输入框渲染并显示 `INVALID_FORMAT` 文案；新增中英文资源 `preset_err_invalid_format`。
+  - 单测：`PresetTest` 更新关键字匹配校验（空值 REQUIRED、无分隔符/缺关键字/缺回复内容 INVALID_FORMAT）、渲染与解析断言、默认映射持久化；`ListVisitTrackerTest` 替换原 AI 模式用例为 `replyKeywordModePicksRandomMappingReplyAndSkipsUnmappedComments`，验证最长关键字匹配、随机挑选器收到候选列表、未命中映射评论跳过、脚本化输入与发送计数。
+  - 验证：`android/tools/verify.sh --offline` 通过（`VERIFY SUCCEEDED: tasks=assembleOssDebug testOssDebugUnitTest`，327 项单测全绿，0 failures/errors/skipped）。部署红米后 UI 实测：回复方式显示「多条固定回复随机/轮换 / 关键字匹配」，选择「关键字匹配」后显示映射文本框（默认 3 行示例），不再显示「回复话术」；真机运行 `e496b29e`（关键词 `露营装备推荐`、目标 1 条、包含词 `帐篷`、映射 `帐篷｜这个问题可以私信帮你解答哦～，这款帐篷确实不错可以私信了解～`）：`status=done`，16 步 / 109.6 s，第 9 步打开评论区，第 10–11 步自动上滑，第 12 步自动点击目标评论「…公园帐篷」回复入口，第 13 步输入映射中的回复「这个问题可以私信帮你解答哦～」，第 14 步发送成功并返回列表完成（1/1）。红米意图参数已恢复原备份（1045 字节，未开启回复）。
+- **2026-12-30 简化「回复一级评论（关键字匹配）」为纯关键字匹配，并完成三轮真机测试**：
+  - 需求确认：去掉目标客户包含/排除词、回复方式选择、固定话术池与 AI 提示词；只保留开关、「关键字匹配回复」多行映射（每行 `关键字｜回复内容1，回复内容2`，命中关键字随机选一条回复）以及每篇回复条数/浏览屏数上限（0=不限）；只处理一级评论；保留作者标识/楼中楼/纯表情@/自己主评论/已回复排除；多关键字命中取最长关键字（等长取配置靠前）；功能名称改为「回复一级评论（关键字匹配）」。
+  - 实现：
+    - `PresetRegistry.kt`：删除 `reply_include`、`reply_exclude`、`reply_mode`、`reply_comments`；`reply_customers` 改为「自动回复一级评论」；`reply_keyword_map` 直接在开关开启时可见必填；保留 `reply_max_per_note`/`reply_max_screens`（0–50）。
+    - `PresetRenderer.kt`：移除回复包含/排除词/回复模式/固定话术池渲染与校验；`reply_customer_header`、`reply_flow_instructions` 等改为「回复一级评论（关键字匹配）」描述；保留 `INVALID_FORMAT` 映射格式校验。
+    - `ListVisitTracker.kt`：移除 `replyInclude`/`replyExclude`/`replyMode`/`replyPool`/`nextReply()`；候选一级评论只按 `replyMappings` 关键字匹配（最长优先、随机选取、未命中跳过）；提示账本、TAP/TYPE 步骤标签与失败文案统一为一级评论/关键字匹配回复；评论区识别新增「多条元信息行以『回复』结尾」判定，解决 OCR 误读「共 N 条评论」导致停留在打开评论区阶段的问题；放松打开评论区语义兜底避免长计划文本含「发送」被误排除。
+    - `PresetIntentScreen.kt` / `strings_presets.xml`：折叠区标题改为「回复一级评论（关键字匹配）」，收起摘要显示「已开启 · 关键字：…」（从映射解析关键字），展开只显示开关、映射文本框及上限字段；`reply_keyword_map` 按多行输入框渲染。
+    - `RunLoop.kt`：回复 TAP 提示改为「TAP 回复一级评论…」，脚本输入标签改为「TYPE 关键字匹配回复」。
+  - 单测：更新 `PresetTest`（仅保留参数校验/映射格式/渲染解析/顺序/持久化）、`ListVisitTrackerTest`（关键字匹配、最长优先、随机挑选、未命中映射跳过、作者/楼中楼/自己主评论/纯表情去重、`replyDetectsCommentSectionFromReplyMetaRowsWhenHeaderIsMisread`）、`OcrTest` 全流程用例；`android/tools/verify.sh --offline` 通过（`VERIFY SUCCEEDED: tasks=assembleOssDebug testOssDebugUnitTest`，328 项单测全绿，0 failures/errors/skipped）。
+  - 真机 UI 验证（红米 M2102J2SC）：折叠区位于「表情」下方、「操作速度档位」上方，标题「回复一级评论（关键字匹配）」；展开仅显示开关、关键字匹配回复文本框（默认 3 行）、每篇最多回复条数、最多浏览评论屏数；开关关闭显示未开启摘要。
+  - 真机测试过程与结果（测试参数：关键词 `露营装备推荐`、目标 1 条主评论、回复开启、映射 `帐篷｜这个问题可以私信帮你解答哦～，这款帐篷确实不错可以私信了解～` 等三行、每篇最多 1 条 / 最多 3 屏）：
+    1. 简化后首轮 `ef42004d`：`done`，16 步 / 97.1 s；一级评论「帐篷啥面料」命中「帐篷」，回复「这个问题可以私信帮你解答哦～」。
+    2. 第 2 次尝试 `36dca326`：`needs`（14 步 / 362.3 s，`first-level comment reply pending`）。排查截图为该笔记评论区 OCR 未识别「共 95 条评论」标题，且打开评论区长计划文本含「发送」导致语义兜底未触发；修复评论区识别（元信息行「… 回复」计数）与兜底条件后 `verify.sh` 通过并重新部署。
+    3. 修复后最终构建三轮均 `done`（成功返回列表 1/1）：
+       - `517f0539`：14 步 / 99.7 s；一级评论「…你买的帐篷是哪款」命中「帐篷」，随机选用「这款帐篷确实不错可以私信了解～」；Step12 返回键未改变屏幕后 Step13 自动点 `<` 返回列表。
+       - `6ff88054`：14 步 / 95.5 s；自动上滑后一级评论「帐篷啥面料」命中「帐篷」，随机选用「这个问题可以私信帮你解答哦～」。
+       - `62325d6c`：15 步 / 107.4 s；一级评论「这个帐篷有沒有链接」命中「帐篷」，随机选用「这款帐篷确实不错可以私信了解～」。
+       - 期间一次 `04a7332a` 因小红书冷启动弹出「免流量升级」更新框导致搜索关键字校验拦截而提前 `needs`（3 步，非本次功能问题），手动点「稍后再说」后重跑 `62325d6c` 通过。
+  - 清理：红米意图参数已恢复原备份（1045 字节，未开启回复），推送的临时参数文件已删除；工作区改动未提交（累积布局/关键字匹配/简化三部分）。
+- **2026-12-30 演唱会门票场景三轮真机测试与 OCR 评论去重修复（红米 M2102J2SC）**：
+  - 测试配置（按用户确认的推荐方案，且每篇最多回复条数、最多浏览评论屏数均改为 0=不限）：关键字 `薛之谦昆明演唱会`、话题搜索开（`#薛之谦昆明演唱会`）、目标 1 条；主评论 `薛之谦昆明演唱会期待住了！`（含「唱」用于验证自身主评论排除）；13 行关键字映射（二开/三开/代抢/代拍/票务/拉/蹲/求/能带/老师/推荐/嘉宾/唱，每行 2 条随机回复）；回复开启。
+  - 首轮真机 `0847defc`：`done`，21 步 / 130.6 s；评论区命中一级评论「老师你几排呀这个」，但 OCR 首帧读作「老师你几排吁这个」，回复后已回复去重按归一化精确匹配失败，滑动后同一评论再次被识别并回复第二次（评论数 10→12），暴露 OCR 变体导致重复回复问题。
+  - 修复：`ListVisitTracker` 新增 `isSimilarCommentText`（归一化后较短长度 ≥8 允许 2 次编辑、≥4 允许 1 次编辑，且长度差不超过容忍度）与 `isSameCommentText`（已回复评论近似判定，两者映射到不同关键字时不视为同一评论，避免把「二开」与「三开」等不同关键字评论误合并）；`refreshReplyCandidates` 已回复判断改为 `isSameCommentText`；`isOwnPostedComment` 改用同一近似比较以容忍自己主评论 OCR 多字误读。新增单测 `replySkipsSameTargetWhenOcrMisreadsOneCharacterAfterReply` 与 `replySkipsOwnCommentAndRepliedTargetAcrossOcrVariants`。
+  - 中间复现 `56264e8d`（首版单编辑近似仍不足）：主评论后滑动，旧主评论被 OCR 读为「薛之谦嫌昆明濱唱会期待住了!」（距原文 2 次编辑），且已回复目标被读为「老师你几持排呀这个」（累计第二个 OCR 变体，距存储值 2 次编辑）；两者未被排除，`replyCustomerStep` 反复点击目标并弹出/关闭 XHS 操作面板（23 步后强制停止）。据此将容忍度调整为 2 次编辑并覆盖自身评论近似排除。另一次 `8ccf73e9` 因小红书仍停在旧话题结果页、模型在搜索栏来回点击而手动中止并返回首页重开（测试环境状态，非功能问题）。
+  - 验证：`android/tools/verify.sh --offline` 通过（`VERIFY SUCCEEDED: tasks=assembleOssDebug testOssDebugUnitTest`，330 项单测全绿，0 failures/errors/skipped）；重新部署红米。
+  - 修复后三轮真机（0/0 不限上限）：
+    1. `7ddf81c9`：`done`，19 步 / 122.2 s；同一篇笔记一级评论命中「老师」，随机回复「有需要可以私信老师～」；回复后 OCR 变体未再被当作新目标，轻滑 4 次到评论区底部结束，无重复回复。
+    2. `0eb150d0`（`title_exclude=看台48` 跳过首篇笔记，避免连续三轮重复回复同一评论）：`done`，11 步 / 89.9 s；另一篇笔记评论区仅 1 条自己主评论「薛之谦昆明演唱会期待住了！」（含关键词「唱」），正确排除未回复，到达底部后返回列表。
+    3. `efe2a7fe`（`title_exclude=看台48;原图直出` 跳过前两篇）：`done`，14 步 / 115.7 s；第三篇笔记评论区 8 条评论（含作者回复/楼中楼/未命中关键字评论及自身主评论）均被正确跳过，轻滑 2 次到「- 到底了 -」后返回列表，无回复。
+  - 清理：红米意图参数已恢复原备份（1045 字节，关键字 `露营装备推荐`、目标 5 条、回复关闭），临时参数文件已从设备删除，应用回到首页；本轮改动（`ListVisitTracker.kt` 与 `ListVisitTrackerTest.kt`）与此前未提交改动一起留在工作区。
+- **2026-12-30 修复 10 条目标演唱会测试中同一级评论重复回复**：
+  - 复现：10 条目标真机测试 `0fd70730`（`done`，125 步 / 1208.5 秒，`未看过` 筛选生效，10/10）中，一级评论「充电宝如果不是3c的能带吗?」被连续回复两次（步骤 111–112、113–115），评论数 27→29；其余回复未发现重复。
+  - 根因：抓取回复输入框/模型自行点击回复入口时，`currentTargetComment` 在候选刷新中短暂变空；模型 TYPE 进入回复框时未关联目标评论，发送后 `completeReplySent` 因 `target == null` 未记录 `repliedComments`，下一帧同一评论再次命中并被脚本回复。
+  - 修复：`ListVisitTracker` 新增 `pendingReplyTarget`：候选刷新命中时暂存最近目标；回复输入框出现并进入 `COMPOSING` 时若当前目标为空则从暂存恢复；`completeReplySent` 记录已回复评论使用 `currentTargetComment ?: pendingReplyTarget`；`guard` 在回复输入框打开但无任何匹配目标时拦截 TYPE，提示关闭回复框并点击命中一级评论的回复入口；`startReplyFlowIfEnabled`/`resetReplyState` 清理暂存目标。
+  - 单测：新增 `replyRestoresMatchedTargetWhenOcrBrieflyMissesReplySheet` 与 `replyBlocksModelTypingIntoReplySheetWithNoMatchedTarget`；`android/tools/verify.sh --offline` 通过（`VERIFY SUCCEEDED: tasks=assembleOssDebug testOssDebugUnitTest`，332 项单测全绿，0 failures/errors/skipped）。
+  - 状态：已重新部署红米；按用户要求先暂停后续真机重跑，等待确认后再继续 10 条目标测试。
+- **2026-12-30 继续 10 条目标演唱会测试：多类重复回复与回复阶段异常修复，最终被小红书账号风控阻断**：
+  - 重跑 `8d75233e`：一级评论「这个荧光棒能带吗…」为两行折行评论，两行都含关键字「能带」，首行回复后第二行被当成新评论再次回复（步骤 30–35）。修复：`ListVisitTracker` 新增 `commentBlockLines` 将相邻同列、同字号、小间距的折行 OCR 行合并为逻辑评论块；候选与已回复去重同时记录逻辑块全文（blockKey）和每条视觉行；修复 `isCommentMetaLine` 检查当前行避免把元信息行并入块；单测 `replySkipsAllWrappedLinesOfSameCommentAfterReplying`。
+  - 重跑 `7fc5128b`：OCR 读到评论配图中的标题「…巡回演唱会」作为目标，但附近无「回复」入口（目标行到元信息行超过范围），回退视觉模型后模型点开「寂寞的撒旦」图片评论回复框并出现输入不生效，最终 `needs`（`回复一级评论发送失败（连续点击发送未生效）`）。修复：`RunLoop.replyCustomerStep` 目标无回复入口时调用 `ListVisitTracker.discardCurrentTarget()` 记录该 OCR 文本已处理并继续脚本轻滑，不再交给模型；单测 `discardCurrentTargetMarksOcrLineHandledWithoutCountingReply`；并新增 `replyBlocksModelTypingIntoReplySheetWithNoMatchedTarget` 系列保护。
+  - 环境尝试 `74655249`：小红书停在个人搜索页导致筛选坐标无效循环，强制停止后重置到首页重开（非代码问题）。
+  - 重跑 `db1d9a5e`：长评论「有设有27号d区26a下和26b下的呀,求求求…」跨帧 OCR 变体编辑距离 3–4，超出固定 2 编辑容忍度再次重复回复（步骤 16–22）。修复：`isSimilarCommentText` 容忍度改为随长度缩放（长度 ≥8 取 `max(2, len/4)`，≥4 取 1）；单测 `replySkipsLongCommentAcrossMultipleOcrMisreads`。
+  - 重跑 `b2bf0222`：一级评论回复完成后评论区滚到底，但列表中出现「元信息行以回复结尾 + 下一条评论以 @ 开头」，`looksLikeReplyInput` 用整屏拼接文本匹配 `回复\s*@` 误判为回复输入框打开（进入 COMPOSING），随后模型按返回关闭评论区并回到笔记详情，tracker 仍处 BROWSING 并对详情页无限脚本轻滑（步骤 42–99）；手动停止。修复：`looksLikeReplyInput` 只在单行内匹配并改为行首锚定 `^\s*回复\s*@`；单测 `replyDoesNotTreatMetaRowAndNextAtMentionCommentAsReplyInput`。
+  - 重跑 `655f631b`：OCR 变体「老师内眼这么近吗k区第一排好爽」→「老师肉眼这么近吗 配第一排好爽」（距离 3）及「好帅呵薛老师…」→「9好帅啊薛老师…」（距离 4）再次重复回复。修复：容忍度进一步调整为长度 ≥8 取 `max(2, len/4)`（约 25% 相似容错）；单测 `replySkipsLongCommentWhenOcrMisreadsDifferentCharactersOnNextFrame`。
+  - 重跑 `9ebc157b`（最终构建，337 项单测全绿）：仅发送 1 条主评论后小红书弹出「社区评论互动功能限制中——账号存在安全风险」，第 11 步 `status=needs`（222.5 秒，`what Manina wants to tap isn't on the screen`）；截图显示账号审核详情：小红书号 6189200571 / 昵称重置为小红书6B34B29E，处置结果包含「账号注销后重新注册功能已被限制」「禁止发布评论、私信互动…」等，原因含「存在通过非平台工具引导他人交易…」，需人工处理账号安全/申诉。本轮 10 条目标测试因账号风控无法继续。
+  - 验证：每次修复均运行 `android/tools/verify.sh --offline` 通过；最终 `VERIFY SUCCEEDED: tasks=assembleOssDebug testOssDebugUnitTest`（337 项单测全绿，0 failures/errors/skipped），最新 APK 已部署红米。
+  - 清理：红米意图参数已恢复原备份（1045 字节），临时参数文件已删除，`ai.manina.agent.debug` 已停止；工作区改动（含本轮 `ListVisitTracker.kt`、`RunLoop.kt`、`ListVisitTrackerTest.kt` 与 `plan.md`）未提交。

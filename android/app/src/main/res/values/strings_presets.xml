@@ -17,12 +17,16 @@
     <string name="preset_err_range">Value must be between %1$d and %2$d.</string>
     <string name="preset_err_empty_list">Enter at least one non-empty item (separate with ; or newline).</string>
     <string name="preset_err_invalid_choice">Select a valid option.</string>
+    <string name="preset_err_invalid_format">Invalid format. Use one line per keyword: keyword｜reply1, reply2</string>
     <string name="preset_quick_title">Choose Business Intent</string>
     <string name="preset_quick_msg">Pick a fixed business intent to configure parameters and run.</string>
     <string name="preset_reconfigure">Reconfigure &amp; Run Intent</string>
     <string name="preset_target_app">App: %1$s</string>
     <string name="preset_group_filter">Note &amp; Account Filters (Optional)</string>
     <string name="preset_group_xhs_filter">Xiaohongshu Search Filters (Optional)</string>
+    <string name="preset_group_reply">Reply to First-Level Comments (Keyword Match)</string>
+    <string name="preset_reply_off">Current: Off (tap Expand to configure)</string>
+    <string name="preset_reply_on_summary">Enabled · Keywords: %1$s</string>
     <string name="preset_expand">Expand</string>
     <string name="preset_collapse">Collapse</string>
     <string name="preset_xhs_filter_default">Current: Default (General · All)</string>

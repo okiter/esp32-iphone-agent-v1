@@ -121,7 +121,7 @@ class RunLoop(
         /** Help reason when the model keeps answering DONE while a tracked preset's comment target is unreached. */
         const val PREMATURE_DONE_HELP = "评论目标还没完成，模型却反复要求结束"
         /** Help reason when the model keeps answering DONE while target-customer replies are still pending. */
-        const val REPLY_DONE_HELP = "目标客户评论回复还没完成，模型却反复要求结束"
+        const val REPLY_DONE_HELP = "一级评论回复还没完成，模型却反复要求结束"
         /** Top share of the screen treated as the comment input box (below it: the IME candidate strip/keyboard). */
         private const val PASTE_BOX_BAND = 0.62
         /** Top share of the screen where the album picker's tab row (全部 / 视频 / 照片 / 实况图) sits. */
@@ -1112,13 +1112,20 @@ class RunLoop(
                 .filter { (line, _) -> line.cy >= targetLine.cy - h && line.cy <= targetLine.bottom + h * 4 }
                 .minByOrNull { (line, _) -> kotlin.math.abs(line.cy - targetLine.bottom) }
             if (link != null) {
-                history += "Tapping the reply entry beside target-customer comment「$target」."
+                history += "Tapping the reply entry beside first-level comment「$target」."
                 return ActResult(
-                    "TAP", 1.0, "script", "TAP 回复目标客户评论「$target」", null,
+                    "TAP", 1.0, "script", "TAP 回复一级评论「$target」", null,
                     link.second, 1.0, null,
                 )
             }
-            return null
+            // OCR found a keyword line without a nearby reply entry (often text inside a comment image):
+            // do not send the vision model to a possibly wrong comment; skip it and keep scrolling.
+            t.discardCurrentTarget()
+            history += "Skipped unreplyable target (no reply entry nearby):「$target」."
+            return ActResult(
+                "SWIPE_UP", 1.0, "script", ListVisitTracker.REPLY_SWIPE_HINT,
+                null, null, 1.0, null,
+            )
         }
         return ActResult(
             "SWIPE_UP", 1.0, "script", ListVisitTracker.REPLY_SWIPE_HINT,
@@ -1289,7 +1296,7 @@ class RunLoop(
             pendingScriptSlot = null
             ActResult(
                 "TYPE", 1.0, "script",
-                if (sc.reply) "TYPE 固定回复话术" else "TYPE 固定评论话术",
+                if (sc.reply) "TYPE 关键字匹配回复" else "TYPE 固定评论话术",
                 null, null, null, null,
             )
         }
@@ -1673,7 +1680,7 @@ class RunLoop(
                     replyDoneWaits = 0
                     return handBack(REPLY_DONE_HELP)
                 }
-                record(Action("wait"), "目标客户回复未完成不结束", false, null)
+                record(Action("wait"), "一级评论回复未完成不结束", false, null)
                 return true
             }
             prematureDoneWaits++

@@ -82,6 +82,7 @@ fun PresetIntentScreen(
     var errors by remember(preset.id) { mutableStateOf<Map<String, ValidationError>>(emptyMap()) }
     var filterExpanded by remember(preset.id) { mutableStateOf(false) }
     var xhsFilterExpanded by remember(preset.id) { mutableStateOf(false) }
+    var replyExpanded by remember(preset.id) { mutableStateOf(false) }
     val block = blocker(vm)
     val recentRuns = vm.presetRuns(preset.id)
 
@@ -102,10 +103,12 @@ fun PresetIntentScreen(
 
     val filterSpecs = remember(preset) { preset.params.filter { it.group == "filter" } }
     val xhsFilterSpecs = remember(preset) { preset.params.filter { it.group == "xhs_filter" } }
+    val replySpecs = remember(preset) { preset.params.filter { it.group == "reply" } }
     val topicSpec = remember(preset) { preset.params.firstOrNull { it.key == "topic_search" && it.type == ParamType.BOOL } }
     val keywordSpec = remember(preset) { preset.params.firstOrNull { it.key == "keyword" } }
     var renderedFilterGroup = false
     var renderedXhsFilterGroup = false
+    var renderedReplyGroup = false
 
     Column(Modifier.fillMaxSize().background(p.grouped)) {
         TitleBar(preset.name(zh), stringResource(R.string.tab_agent), onBack = vm::pop) {
@@ -178,6 +181,19 @@ fun PresetIntentScreen(
                             expanded = xhsFilterExpanded,
                             zh = zh,
                             onToggle = { xhsFilterExpanded = !xhsFilterExpanded },
+                            onValueChange = ::updateParam,
+                        )
+                    }
+                    "reply" -> if (!renderedReplyGroup) {
+                        renderedReplyGroup = true
+                        CollapsibleReplySection(
+                            specs = replySpecs,
+                            values = values,
+                            errors = errors,
+                            preset = preset,
+                            expanded = replyExpanded,
+                            zh = zh,
+                            onToggle = { replyExpanded = !replyExpanded },
                             onValueChange = ::updateParam,
                         )
                     }
@@ -394,6 +410,81 @@ private fun CollapsibleXhsFilterSection(
 }
 
 @Composable
+private fun CollapsibleReplySection(
+    specs: List<ParamSpec>,
+    values: Map<String, String>,
+    errors: Map<String, ValidationError>,
+    preset: PresetIntent,
+    expanded: Boolean,
+    zh: Boolean,
+    onToggle: () -> Unit,
+    onValueChange: (String, String) -> Unit,
+) {
+    val switchSpec = specs.firstOrNull { it.key == "reply_customers" }
+    val enabled = (values["reply_customers"] ?: switchSpec?.defaultValue ?: "false")
+        .trim().equals("true", ignoreCase = true)
+    val mappingKeys = PresetRenderer.replyKeywordMap(values["reply_keyword_map"].orEmpty())
+        .map { it.first }
+        .distinct()
+        .joinToString(" / ")
+        .ifEmpty { "—" }
+    Section(
+        header = stringResource(R.string.preset_group_reply),
+        trailing = { ExpandToggleChip(expanded = expanded, onToggle = onToggle) },
+    ) {
+        if (!expanded) {
+            ListRow(onClick = onToggle, first = true) {
+                Text(
+                    text = if (enabled) {
+                        stringResource(R.string.preset_reply_on_summary, mappingKeys)
+                    } else {
+                        stringResource(R.string.preset_reply_off)
+                    },
+                    style = Type.footnote.copy(fontWeight = if (enabled) FontWeight.SemiBold else FontWeight.Normal),
+                    color = if (enabled) p.accent else p.muted,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else {
+            if (switchSpec != null) {
+                ListRow(first = true) {
+                    Text(
+                        switchSpec.hint(zh).ifEmpty { switchSpec.label(zh) },
+                        style = Type.body,
+                        color = p.ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = { onValueChange(switchSpec.key, if (it) "true" else "false") },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = p.accent,
+                            checkedBorderColor = p.accent,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = p.fill,
+                            uncheckedBorderColor = p.fill,
+                        ),
+                    )
+                }
+            }
+            specs.filter { it.key != "reply_customers" }.forEach { spec ->
+                if (spec.isVisible(values)) {
+                    ParamSection(
+                        spec = spec,
+                        value = values[spec.key].orEmpty(),
+                        error = errors[spec.key],
+                        zh = zh,
+                        preset = preset,
+                        onValueChange = { next -> onValueChange(spec.key, next) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ParamSection(
     spec: ParamSpec,
     value: String,
@@ -418,6 +509,7 @@ private fun ParamSection(
         ValidationError.OUT_OF_RANGE -> stringResource(R.string.preset_err_range, spec.min ?: 1, spec.max ?: 100)
         ValidationError.EMPTY_LIST -> stringResource(R.string.preset_err_empty_list)
         ValidationError.INVALID_CHOICE -> stringResource(R.string.preset_err_invalid_choice)
+        ValidationError.INVALID_FORMAT -> stringResource(R.string.preset_err_invalid_format)
         null -> when {
             spec.key == preset.countParamKey && preset.maxStepsPerUnit > 0 -> {
                 val n = value.trim().toIntOrNull()?.coerceIn(spec.min ?: 1, spec.max ?: 50) ?: 1
@@ -432,7 +524,7 @@ private fun ParamSection(
     Section(header = spec.label(zh), footer = if (error == null) footerText else null, trailing = trailing) {
         when (spec.type) {
             ParamType.TEXT -> {
-                val isAiPrompt = spec.key == "ai_prompt"
+                val isMultilineText = spec.key == "ai_prompt" || spec.key == "reply_keyword_map"
                 if (toggleSpec != null) {
                     val checked = toggleValue.trim().equals("true", ignoreCase = true)
                     ListRow(first = true) {
@@ -473,7 +565,13 @@ private fun ParamSection(
                         )
                     }
                 } else {
-                    Field(value, onValueChange, spec.hint(zh), single = !isAiPrompt, minHeight = if (isAiPrompt) 88 else 44)
+                    Field(
+                        value,
+                        onValueChange,
+                        spec.hint(zh),
+                        single = !isMultilineText,
+                        minHeight = if (isMultilineText) 104 else 44,
+                    )
                 }
             }
             ParamType.INT -> {

@@ -6,6 +6,7 @@ enum class ValidationError {
     OUT_OF_RANGE,
     EMPTY_LIST,
     INVALID_CHOICE,
+    INVALID_FORMAT,
 }
 
 data class RenderedPreset(
@@ -28,9 +29,25 @@ object PresetRenderer {
     fun keywordOptions(raw: String): List<String> =
         raw.split(Regex("[,，]")).map { it.trim() }.filter { it.isNotEmpty() }
 
-    /** Splits target-customer include/exclude keywords (English/Chinese commas or semicolons). */
-    fun replyKeywords(raw: String): List<String> =
-        raw.split(Regex("[,，;；]")).map { it.trim() }.filter { it.isNotEmpty() }
+    /** Parses one `关键字｜回复内容1，回复内容2` line; accepts full-width `｜` or ASCII `|`. */
+    fun parseReplyKeywordLine(line: String): Pair<String, List<String>>? {
+        val idx = line.indexOfFirst { it == '｜' || it == '|' }
+        if (idx <= 0) return null
+        val keyword = line.substring(0, idx).trim()
+        val replies = line.substring(idx + 1).split(Regex("[,，]")).map { it.trim() }.filter { it.isNotEmpty() }
+        if (keyword.isEmpty() || replies.isEmpty()) return null
+        return keyword to replies
+    }
+
+    /** Parses the keyword-match reply map (one mapping per non-empty line). */
+    fun replyKeywordMap(raw: String): List<Pair<String, List<String>>> =
+        raw.lines().map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { parseReplyKeywordLine(it) }
+
+    /** True when [raw] has at least one line and every non-empty line is a valid keyword mapping. */
+    fun replyKeywordMapValid(raw: String): Boolean {
+        val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        return lines.isNotEmpty() && lines.all { parseReplyKeywordLine(it) != null }
+    }
 
     fun defaultValues(preset: PresetIntent): Map<String, String> =
         preset.params.associate { it.key to it.defaultValue }
@@ -49,10 +66,10 @@ object PresetRenderer {
                         keywordOptions(raw).isEmpty()
                     ) {
                         errors[spec.key] = ValidationError.REQUIRED
-                    } else if (preset.id == PresetRegistry.XHS_SEARCH_COMMENT_ID && spec.key == "reply_include" &&
-                        replyKeywords(raw).isEmpty()
+                    } else if (preset.id == PresetRegistry.XHS_SEARCH_COMMENT_ID && spec.key == "reply_keyword_map" &&
+                        raw.trim().isNotEmpty() && !replyKeywordMapValid(raw)
                     ) {
-                        errors[spec.key] = ValidationError.REQUIRED
+                        errors[spec.key] = ValidationError.INVALID_FORMAT
                     }
                 }
                 ParamType.INT -> {
@@ -275,53 +292,42 @@ object PresetRenderer {
             tokens["emoji_action_instruction"] = "，再点击右侧红色「发送」按钮"
         }
 
-        // 5. 评论区目标客户回复（可选，默认关闭）
+        // 5. 回复一级评论（关键字匹配，可选，默认关闭）
         val replyOn = normalized["reply_customers"].orEmpty().trim().lowercase() == "true"
         if (!replyOn) {
-            tokens["reply_customer_header"] = "- 回复目标客户评论：关闭"
+            tokens["reply_customer_header"] = "- 回复一级评论（关键字匹配）：关闭"
             tokens["reply_after_send_instruction"] = ""
             tokens["reply_step5_condition"] = ""
             tokens["reply_flow_instructions"] = ""
         } else {
-            val replyInclude = replyKeywords(normalized["reply_include"].orEmpty())
-            val replyExclude = replyKeywords(normalized["reply_exclude"].orEmpty())
-            val replyMode = normalized["reply_mode"].orEmpty().ifEmpty { "fixed" }
-            val replyAiPrompt = normalized["reply_ai_prompt"].orEmpty()
             val replyMaxPerNote = normalized["reply_max_per_note"].orEmpty().ifEmpty { "1" }
             val replyMaxScreens = normalized["reply_max_screens"].orEmpty().ifEmpty { "3" }
-            val replyPool = validLines(normalized["reply_comments"].orEmpty())
+            val replyMappingEntries = replyKeywordMap(normalized["reply_keyword_map"].orEmpty())
 
             val header = buildList {
-                add("- 回复目标客户评论：开启")
-                add("- 目标客户包含词：[${replyInclude.joinToString(" / ")}]（评论正文命中任一即视为目标客户）")
-                if (replyExclude.isEmpty()) {
-                    add("- 目标客户排除词：无")
-                } else {
-                    add("- 目标客户排除词：[${replyExclude.joinToString(" / ")}]（命中任一即跳过，排除优先于包含）")
-                }
-                if (replyMode == "ai") {
-                    add("- 回复内容生成模式：AI根据评论生成")
-                    add("- 回复 AI 提示词：$replyAiPrompt")
-                } else {
-                    add("- 回复内容生成模式：多条固定回复随机/轮换")
-                    add("- 回复话术池（共 ${replyPool.size} 条，每回复一条随机/轮换选用）：")
-                    addAll(replyPool.mapIndexed { idx, line -> "  ${idx + 1}. $line" })
-                }
+                add("- 回复一级评论（关键字匹配）：开启")
+                add("- 关键字回复映射（每行格式：关键字｜回复内容1，回复内容2；多条回复用逗号分隔，一级评论命中关键字时随机选用一条回复内容；多个关键字命中时优先最长关键字）：")
+                addAll(
+                    replyMappingEntries.mapIndexed { idx, (keyword, replies) ->
+                        "  ${idx + 1}. $keyword｜${replies.joinToString("，")}"
+                    },
+                )
                 add("- 每篇最多回复条数：$replyMaxPerNote（0 表示不限）")
                 add("- 最多浏览评论屏数：$replyMaxScreens（0 表示不限）")
                 add("- 回复计数说明：回复不计入目标评论条数。")
             }
             tokens["reply_customer_header"] = header.joinToString("\n")
             tokens["reply_after_send_instruction"] =
-                "**若上方「回复目标客户评论」为开启：本篇主评论发送成功后不要立刻点左上角 `<` 返回列表，" +
-                    "先按第 9 条进入回复目标客户评论阶段，回复阶段结束后再返回列表。**"
-            tokens["reply_step5_condition"] = "（仅当回复目标客户评论阶段已完成或未开启时）"
+                "**若上方「回复一级评论（关键字匹配）」为开启：本篇主评论发送成功后不要立刻点左上角 `<` 返回列表，" +
+                    "先按第 9 条进入回复一级评论阶段，回复阶段结束后再返回列表。**"
+            tokens["reply_step5_condition"] = "（仅当回复一级评论阶段已完成或未开启时）"
             tokens["reply_flow_instructions"] = """
-9. 回复目标客户评论（仅当上方「回复目标客户评论」为开启时执行）：
+9. 回复一级评论（关键字匹配，仅当上方「回复一级评论（关键字匹配）」为开启时执行）：
    - 触发：每篇笔记主评论发送成功并回到笔记详情后，不要点左上角 `<` 返回列表，先点击底部右侧的评论气泡图标（带评论数的图标）打开评论区。
-   - 浏览：在评论区向上轻滑逐屏查看；只处理顶层评论，不处理楼中楼二级回复。系统底部【运行时实时进度账本】会标出当前屏幕命中的目标客户评论并自动轻滑/点击回复入口，请严格按账本提示操作。
-   - 目标判定：评论正文命中任一包含词且未命中任一排除词；跳过带「作者」标识的评论、纯表情/@无文字评论、本轮已回复过的评论。
-   - 回复：点击目标评论的回复入口（评论下方/右侧的「回复」按钮或回复图标，不要点头像/昵称）打开回复输入框，按配置输入固定回复话术或结合评论生成 AI 回复，再点击红色「发送」按钮发送；发送后回到评论区继续浏览。
+   - 浏览：在评论区向上轻滑逐屏查看；只处理一级评论，不处理楼中楼二级回复。系统底部【运行时实时进度账本】会标出当前屏幕命中关键字的一级评论并自动轻滑/点击回复入口，请严格按账本提示操作。
+   - 关键字匹配：每行映射为「关键字｜回复内容1，回复内容2」。只对正文命中映射关键字的一级评论回复；未命中任何映射关键字的评论跳过不回复；多个关键字同时命中时取最长关键字，等长取配置靠前的规则，并从对应回复内容中随机选用一条。
+   - 自动排除：带「作者」标识的评论、纯表情/@无文字评论、本轮已回复过的评论、自己刚发布的主评论。
+   - 回复：点击目标评论的回复入口（评论下方/右侧的「回复」按钮或回复图标，不要点头像/昵称）打开回复输入框，输入随机选中的关键字匹配回复内容，再点击红色「发送」按钮发送；发送后回到评论区继续浏览。
    - 结束：达到每篇最多回复条数或最多浏览评论屏数（0=不限）后停止，或评论区已滚动到底/无可回复评论时停止；回复不计入目标评论条数。回复阶段结束后收起评论区回到笔记详情，再点左上角 `<` 返回搜索结果列表继续原有流程；若这是达标前最后一条主评论，也须先完成回复阶段再返回列表并结束。
    - 风控：回复属于公开发布内容；遇验证码、频控、评论失败等提示立即停止并交还人工，绝不循环重试或尝试绕过验证。
             """.trimIndent()

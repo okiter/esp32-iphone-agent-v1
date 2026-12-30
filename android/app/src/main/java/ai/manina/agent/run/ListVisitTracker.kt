@@ -37,17 +37,16 @@ class ListVisitTracker(
     val coordIntentKey: String = "",
     /** Expected vertical shift (in 0..1000 screen units) of one `SWIPE_UP` / `SWIPE_DOWN` on the list screen. */
     val swipeShiftY: Int = DEFAULT_SWIPE_SHIFT_Y,
-    /** Optional comment-section target-customer reply sub-flow (after a successful main comment). */
+    /** Optional first-level comment keyword-match reply sub-flow (after a successful main comment). */
     val replyCustomers: Boolean = false,
-    val replyInclude: List<String> = emptyList(),
-    val replyExclude: List<String> = emptyList(),
-    val replyMode: String = "fixed",
-    val replyPool: List<String> = emptyList(),
-    val replyAiPrompt: String = "",
-    /** Max target-customer replies per note; 0 means unlimited. */
+    /** Keyword-match reply rules: one keyword -> multiple candidate reply texts (picked at random). */
+    val replyMappings: List<ReplyMapping> = emptyList(),
+    /** Max first-level comment replies per note; 0 means unlimited. */
     val replyMaxPerNote: Int = 1,
     /** Max comment screens to browse per note; 0 means unlimited. */
     val replyMaxScreens: Int = 3,
+    /** Random picker for keyword-match replies; injectable for tests. */
+    val replyPicker: (List<String>) -> String = { it.random() },
 ) {
     enum class Screen { SEARCHING, LIST, FILTERING, DETAIL }
     enum class AlbumState { NONE, PICKING_IMAGE, ATTACHED }
@@ -73,6 +72,9 @@ class ListVisitTracker(
         override fun toString(): String = "($x, $y)"
     }
 
+    /** One `关键字｜回复内容1，回复内容2` rule for keyword-match reply mode. */
+    data class ReplyMapping(val keyword: String, val replies: List<String>)
+
     var screen: Screen = if (searchKeyword.isNotBlank()) Screen.SEARCHING else Screen.LIST
         private set
 
@@ -92,7 +94,7 @@ class ListVisitTracker(
     private var commentSent = false
     private var openedVideoCommentDrawer = false
 
-    // Reply-to-target-customers sub-flow state (activated after the main comment is sent successfully).
+    // First-level comment keyword-match reply sub-flow state (activated after the main comment is sent).
     private var replyStarted = false
     var replyStage: ReplyStage = ReplyStage.NONE
         private set
@@ -104,6 +106,11 @@ class ListVisitTracker(
     private var replyBottomReached = false
     private var replyEndReason = ""
     private var currentTargetComment: String? = null
+    /** Dedupe keys (wrapped block text + each visual line) of [currentTargetComment]. */
+    private var currentTargetKeys: List<String> = emptyList()
+    /** Last matched target, kept while an OCR-missed reply sheet momentarily hides the comment list. */
+    private var pendingReplyTarget: String? = null
+    private var pendingReplyTargetKeys: List<String> = emptyList()
     private var currentReplyText = ""
     private var totalReplies = 0
     private var repliesThisNote = 0
@@ -229,8 +236,8 @@ class ListVisitTracker(
             Screen.DETAIL -> {
                 if (replyStarted && replyStage != ReplyStage.NONE && replyStage != ReplyStage.FINISHING) {
                     if (replyStage == ReplyStage.COMPOSING && replySheetOpen) {
-                        if (!replyTyped && replyMode != "ai") {
-                            return nextReply()?.let { Scripted.Type(it, reply = true) }
+                        if (!replyTyped) {
+                            replyTextForTarget()?.let { return Scripted.Type(it, reply = true) }
                         }
                         if (replyTyped) {
                             return trustedSpot(LearnedCoordStore.Slots.SEND_TEXT)?.let {
@@ -303,9 +310,27 @@ class ListVisitTracker(
     fun nextComment(): String? =
         if (commentPool.isEmpty()) null else commentPool[completedCount % commentPool.size]
 
-    /** Next rotated reply template for a target-customer comment, or null if no pool exists. */
-    fun nextReply(): String? =
-        if (replyPool.isEmpty()) null else replyPool[totalReplies % replyPool.size]
+    /** The rule whose keyword appears in [comment]; the longest matching keyword wins (first on ties). */
+    fun bestReplyMapping(comment: String): ReplyMapping? {
+        if (comment.isBlank()) return null
+        val lower = comment.lowercase()
+        val matches = replyMappings.filter { it.keyword.isNotBlank() && lower.contains(it.keyword.lowercase()) }
+        if (matches.isEmpty()) return null
+        val longest = matches.maxOf { it.keyword.length }
+        return matches.first { it.keyword.length == longest }
+    }
+
+    /**
+     * Reply text for [comment]: a random pick from the replies of the longest matching keyword mapping
+     * (null when no mapping keyword matches).
+     */
+    fun nextReplyForComment(comment: String?): String? {
+        if (comment.isNullOrBlank()) return null
+        val replies = bestReplyMapping(comment)?.replies.orEmpty()
+        return if (replies.isEmpty()) null else replyPicker(replies)
+    }
+
+    private fun replyTextForTarget(): String? = nextReplyForComment(currentTargetComment)
 
     fun shouldAutoOpenFilters(): Boolean =
         screen == Screen.LIST && hasFilterTask && !filtersApplied && visitedSpots.isEmpty() && !autoOpenFilterAttempted
@@ -493,6 +518,11 @@ class ListVisitTracker(
                     replyStage = ReplyStage.COMPOSING
                     replyTyped = false
                     replySendTaps = 0
+                    // The sheet hides the comment list; keep the target matched just before it opened.
+                    if (currentTargetComment == null) {
+                        currentTargetComment = pendingReplyTarget
+                        currentTargetKeys = pendingReplyTargetKeys
+                    }
                 } else {
                     if (hasCommentSection) commentSectionVisible = true
                     refreshReplyCandidates(geom)
@@ -521,6 +551,9 @@ class ListVisitTracker(
         replyBottomReached = false
         replyEndReason = ""
         currentTargetComment = null
+        currentTargetKeys = emptyList()
+        pendingReplyTarget = null
+        pendingReplyTargetKeys = emptyList()
         currentReplyText = ""
         repliesThisNote = 0
         repliedComments.clear()
@@ -538,6 +571,9 @@ class ListVisitTracker(
         replyBottomReached = false
         replyEndReason = ""
         currentTargetComment = null
+        currentTargetKeys = emptyList()
+        pendingReplyTarget = null
+        pendingReplyTargetKeys = emptyList()
         currentReplyText = ""
         repliesThisNote = 0
         repliedComments.clear()
@@ -556,6 +592,25 @@ class ListVisitTracker(
             replyEndReason = reason
             currentTargetComment = null
         }
+    }
+
+    /**
+     * Marks the current target as handled without replying: used when OCR finds a keyword line but no
+     * 「回复」 entry near it (e.g. text inside a comment image), so the vision model is not sent to the wrong
+     * comment. The caller should scroll on; this never increments the reply counters.
+     */
+    fun discardCurrentTarget() {
+        val keys = currentTargetKeys.ifEmpty { pendingReplyTargetKeys }.ifEmpty {
+            listOfNotNull(currentTargetComment ?: pendingReplyTarget)
+        }
+        val knownBefore = repliedComments.toList()
+        for (key in keys) {
+            if (knownBefore.none { isSameCommentText(it, key) }) repliedComments += key
+        }
+        currentTargetComment = null
+        currentTargetKeys = emptyList()
+        pendingReplyTarget = null
+        pendingReplyTargetKeys = emptyList()
     }
 
     /**
@@ -579,17 +634,25 @@ class ListVisitTracker(
     }
 
     private fun completeReplySent() {
-        val target = currentTargetComment
+        val keys = currentTargetKeys.ifEmpty { pendingReplyTargetKeys }.ifEmpty {
+            listOfNotNull(currentTargetComment ?: pendingReplyTarget)
+        }
         if (replyTyped) {
-            if (target != null) repliedComments += target
+            val knownBeforeReply = repliedComments.toList()
+            for (key in keys) {
+                if (knownBeforeReply.none { isSameCommentText(it, key) }) repliedComments += key
+            }
             totalReplies += 1
             repliesThisNote += 1
         }
+        pendingReplyTarget = null
+        pendingReplyTargetKeys = emptyList()
         replySheetOpen = false
         replyTyped = false
         replySendTaps = 0
         currentReplyText = ""
         currentTargetComment = null
+        currentTargetKeys = emptyList()
         if (replyMaxPerNote > 0 && repliesThisNote >= replyMaxPerNote) {
             replyStage = ReplyStage.FINISHING
             replyEndReason = "达到每篇最多回复条数"
@@ -606,11 +669,12 @@ class ListVisitTracker(
         if (replyStage != ReplyStage.BROWSING) return
         if (replyMaxPerNote > 0 && repliesThisNote >= replyMaxPerNote) {
             currentTargetComment = null
+            currentTargetKeys = emptyList()
             return
         }
         val texts = if (geom.isNotEmpty()) geom.map { it.text } else lastObservedLines
         val authorBadges = geom.filter { isAuthorBadgeText(it.text) }
-        val found = mutableListOf<String>()
+        val found = mutableListOf<Pair<String, List<String>>>() // visible candidate line to dedupe keys
         texts.forEachIndexed { idx, raw ->
             val text = raw.trim()
             if (!isTargetCustomerComment(text)) return@forEachIndexed
@@ -624,19 +688,101 @@ class ListVisitTracker(
                 val previous = texts.getOrNull(idx - 1)?.trim()
                 if (previous != null && isAuthorBadgeText(previous)) return@forEachIndexed
             }
-            if (repliedComments.any { norm(it) == norm(text) }) return@forEachIndexed
-            if (found.none { norm(it) == norm(text) }) found += text
+            val blockLines = if (geom.isNotEmpty() && idx < geom.size) {
+                commentBlockLines(geom, idx)
+            } else {
+                listOf(text)
+            }
+            val blockKey = blockLines.joinToString("")
+            val keys = (listOf(blockKey) + blockLines).distinct()
+            if (keys.any { isOwnPostedComment(it) }) return@forEachIndexed
+            if (repliedComments.any { rec -> keys.any { isSameCommentText(rec, it) } }) return@forEachIndexed
+            if (found.none { f -> keys.any { k -> f.second.any { isSameCommentText(it, k) } } }) {
+                found += text to keys
+            }
         }
-        currentTargetComment = found.firstOrNull()
+        val first = found.firstOrNull()
+        currentTargetComment = first?.first
+        currentTargetKeys = first?.second.orEmpty()
+        if (first != null) {
+            pendingReplyTarget = first.first
+            pendingReplyTargetKeys = first.second
+        }
+    }
+
+    private fun isCommentMetaLine(raw: String): Boolean {
+        val t = raw.trim()
+        if (t.isEmpty()) return false
+        if (t.contains("条回复") || t.contains("展开")) return true
+        if (t == "回复" || t.equals("reply", ignoreCase = true)) return true
+        if (!t.endsWith("回复")) return false
+        return t.any { it.isDigit() } || t.contains("前") || t.contains("刚刚") || t.contains("昨天") ||
+            t.contains("今天") || t.contains("分钟")
+    }
+
+    /**
+     * Concatenates the wrapped OCR lines of one comment block (Redmi 8d75233e: a two-line comment had 「能带」 on
+     * both lines, so treating each line as a separate comment replied to the same parent twice). Expansion stops at
+     * metadata rows, indentation changes, font-height changes and normal gaps between separate comments.
+     */
+    private fun commentBlockLines(geom: List<TextLine>, index: Int): List<String> {
+        val base = geom[index]
+        val maxLeftDelta = maxOf(8, (observedWidth * 0.03).toInt())
+        fun adjacent(prev: TextLine, cur: TextLine): Boolean {
+            val pt = prev.text.trim()
+            val ct = cur.text.trim()
+            if (pt.isEmpty() || ct.isEmpty() || isCommentMetaLine(pt) || isCommentMetaLine(ct)) return false
+            if (isAuthorBadgeText(pt) || isAuthorBadgeText(ct)) return false
+            if (abs(prev.left - base.left) > maxLeftDelta) return false
+            if (abs(prev.height - cur.height) > maxOf(6, cur.height / 2)) return false
+            val gap = cur.top - prev.bottom
+            val maxGap = maxOf(8, minOf(prev.height, cur.height).coerceAtLeast(20) / 2)
+            return gap >= -6 && gap <= maxGap
+        }
+        var start = index
+        while (start > 0 && adjacent(geom[start - 1], geom[start])) start--
+        var end = index
+        while (end + 1 < geom.size && adjacent(geom[end], geom[end + 1])) end++
+        return geom.subList(start, end + 1).map { it.text.trim() }
+    }
+
+    /**
+     * Longest common edit tolerance for two OCR readings of the same comment: longer lines accumulate up to two
+     * misreads across frames (Redmi 0847defc/56264e8d: 「老师你几排呀这个」→「老师你几排吁这个」→「老师你几持排呀这个」).
+     */
+    private fun isSimilarCommentText(na: String, nb: String): Boolean {
+        if (na.isEmpty() || nb.isEmpty()) return na == nb
+        if (na == nb) return true
+        val minLen = minOf(na.length, nb.length)
+        val maxLen = maxOf(na.length, nb.length)
+        val maxEdits = when {
+            minLen >= 8 -> maxOf(2, minLen / 4)
+            minLen >= 4 -> 1
+            else -> return false
+        }
+        if (maxLen - minLen > maxEdits) return false
+        return if (na.length >= nb.length) {
+            approxFind(na, nb, maxEdits = maxEdits) != null
+        } else {
+            approxFind(nb, na, maxEdits = maxEdits) != null
+        }
+    }
+
+    /** Same comment text (OCR-tolerant), never conflating comments matched to different reply keywords. */
+    private fun isSameCommentText(a: String, b: String): Boolean {
+        val na = norm(a)
+        val nb = norm(b)
+        if (na == nb) return true
+        val ka = bestReplyMapping(a)?.keyword
+        val kb = bestReplyMapping(b)?.keyword
+        if (ka != null && kb != null && ka != kb) return false
+        return isSimilarCommentText(na, nb)
     }
 
     private fun isOwnPostedComment(text: String): Boolean {
         val n = norm(text)
         if (n.isEmpty()) return false
-        return comments.any { c ->
-            val cn = norm(c)
-            cn == n || (n.length >= 4 && cn.length >= 4 && approxFind(n, cn, maxEdits = 1) != null)
-        }
+        return comments.any { c -> isSimilarCommentText(n, norm(c)) }
     }
 
     private fun isTargetCustomerComment(text: String): Boolean {
@@ -644,10 +790,8 @@ class ListVisitTracker(
         if (text in COMMENT_UI_EXACT_LABELS) return false
         if (COMMENT_UI_MARKERS.any { text.contains(it) }) return false
         if (!hasSubstantiveText(text)) return false
-        val lower = text.lowercase()
-        if (replyInclude.none { lower.contains(it.lowercase()) }) return false
-        if (replyExclude.any { lower.contains(it.lowercase()) }) return false
-        return true
+        // Only first-level comments whose text matches a configured keyword mapping are replied to.
+        return bestReplyMapping(text) != null
     }
 
     private fun hasSubstantiveText(raw: String): Boolean {
@@ -671,7 +815,9 @@ class ListVisitTracker(
 
     private fun looksLikeReplyInput(lines: List<String>): Boolean {
         if (lines.isEmpty()) return false
-        if (REPLY_INPUT_REGEX.containsMatchIn(lines.joinToString(" "))) return true
+        // Match one OCR line only: joining lines let a comment meta row ending in 「回复」 and the next
+        // comment starting with 「@昵称」 look like the 「回复 @昵称」 reply placeholder (Redmi b2bf0222).
+        if (lines.any { REPLY_INPUT_REGEX.containsMatchIn(it.trim()) }) return true
         // Some layouts drop the 「回复 @昵称」 placeholder after focusing; the copy/send toolbar plus a reply
         // label still identifies the reply input sheet.
         val hasSend = lines.any { it.trim() == "发送" || it.trim().equals("send", ignoreCase = true) }
@@ -683,6 +829,14 @@ class ListVisitTracker(
         if (looksLikeReplyInput(lines)) return false
         val joined = lines.joinToString(" ")
         if (COMMENT_SECTION_MARKERS.any { joined.contains(it) }) return true
+        // Comment rows carry meta lines like「12-20 浙江 回复」/「刚刚 回复」; several of them identify the panel
+        // even when ML Kit misreads the「共 N 条评论」header (Redmi round 2, 2026-12-29).
+        val replyMetas = lines.count { raw ->
+            val t = raw.trim()
+            t.endsWith("回复") && !t.contains("展开") && !t.contains("条回复")
+        }
+        if (replyMetas >= 2) return true
+        if (replyMetas >= 1 && lines.any { it.contains("评论") || it.contains("说点什么") }) return true
         val replyButtons = lines.count { isReplyLinkText(it) }
         if (replyButtons >= 1 && lines.any { it.contains("评论") || it.contains("说点什么") }) return true
         return replyButtons >= 2
@@ -1185,8 +1339,8 @@ class ListVisitTracker(
         when (replyStage) {
             ReplyStage.OPEN_COMMENTS -> {
                 if (changed && majorChange && hint.containsAny("评论", "comment") &&
-                    !hint.containsAny("发送", "说点什么", "返回", "<", "back") &&
-                    !isBackCorner(x, y, stepText)
+                    !isBackCorner(x, y, stepText) && !isReplySendTap(x, y, stepText, scriptSlot) &&
+                    !isBottomCommentBar(x, y, stepText)
                 ) {
                     // OCR did not recognize the comment panel: trust the tap that opened it for this frame.
                     replyStage = ReplyStage.BROWSING
@@ -1223,7 +1377,7 @@ class ListVisitTracker(
                         replyTyped = false
                         currentReplyText = ""
                         replyStage = ReplyStage.BROWSING
-                        replyFailure = "回复目标客户评论发送失败（连续点击发送未生效），已停止并交还人工。"
+                        replyFailure = "回复一级评论发送失败（连续点击发送未生效），已停止并交还人工。"
                     }
                     return
                 }
@@ -1249,13 +1403,13 @@ class ListVisitTracker(
             "Tap the bottom-right comment bubble icon to open this note's comment section first."
         ReplyStage.BROWSING ->
             currentTargetComment?.let {
-                "Tap the reply entry of the target comment「$it」to open the reply input box (do not tap avatar/nickname)."
+                "Tap the reply entry of the first-level comment「$it」to open the reply input box (do not tap avatar/nickname)."
             } ?: "Swipe up in the comment section to browse more comments."
         ReplyStage.COMPOSING ->
             if (replyTyped) {
                 "Tap the red '发送' button to send the reply."
             } else {
-                "Type 1 reply for the target comment「${currentTargetComment.orEmpty()}」into the open reply input box."
+                "Type 1 reply for the first-level comment「${currentTargetComment.orEmpty()}」into the open reply input box."
             }
         ReplyStage.FINISHING ->
             "Close the comment section, then tap the top-left '<' back arrow to return to the results list."
@@ -1475,6 +1629,11 @@ class ListVisitTracker(
         if (screen == Screen.DETAIL && replyStarted && replyStage != ReplyStage.FINISHING && replyStage != ReplyStage.NONE) {
             if (next.action == "type") {
                 if (replyStage == ReplyStage.COMPOSING && replySheetOpen && !replyTyped) {
+                    if (currentTargetComment == null && pendingReplyTarget == null) {
+                        return "${REPLY_PENDING_PREFIX}This reply box has no matched first-level comment target. " +
+                            "Close it (tap outside or back) and tap the reply entry of a matched first-level comment. " +
+                            replyStageGuidance()
+                    }
                     // Reply input is open and no reply typed yet: allowed.
                 } else if (replyStage == ReplyStage.COMPOSING && replyTyped) {
                     return "${REPLY_TYPED_PREFIX}Reply text is ALREADY typed! Never TYPE twice. " +
@@ -1484,7 +1643,7 @@ class ListVisitTracker(
                 }
             }
             if (next.action == "back" && !replySheetOpen) {
-                return "${REPLY_PENDING_PREFIX}Do NOT leave this note before the target-customer reply phase finishes. ${replyStageGuidance()}"
+                return "${REPLY_PENDING_PREFIX}Do NOT leave this note before the first-level comment reply phase finishes. ${replyStageGuidance()}"
             }
         }
 
@@ -1651,7 +1810,7 @@ class ListVisitTracker(
      */
     fun guardDone(): String? {
         if (replyStarted && replyStage != ReplyStage.FINISHING && replyStage != ReplyStage.NONE) {
-            return "${REPLY_PENDING_PREFIX}Finish the target-customer reply phase on this note first " +
+            return "${REPLY_PENDING_PREFIX}Finish the first-level comment reply phase on this note first " +
                 "(replies=$repliesThisNote, comment screens=$replyScreensViewed). ${replyStageGuidance()}"
         }
         if (targetCount <= 0 || isTargetReached) return null
@@ -1802,7 +1961,7 @@ class ListVisitTracker(
             if (isTargetReached) {
                 when {
                     screen == Screen.DETAIL && replyStarted && replyStage != ReplyStage.FINISHING && replyStage != ReplyStage.NONE ->
-                        append("\n- 【已达目标评论条数，但本篇目标客户回复阶段尚未完成】：请先按上方回复阶段指示完成本篇回复，再收起评论区、点击 `<` 返回列表并 DONE；严禁现在结束！")
+                        append("\n- 【已达目标评论条数，但本篇回复一级评论阶段尚未完成】：请先按上方回复阶段指示完成本篇回复，再收起评论区、点击 `<` 返回列表并 DONE；严禁现在结束！")
                     screen == Screen.DETAIL && replyStarted && replyStage == ReplyStage.FINISHING && commentSectionVisible ->
                         append("\n- 【已达目标条数且回复阶段已完成】：请先收起评论区回到笔记详情，再点击左上角 `<` 返回列表后输出 DONE；不要在评论区未收起时直接 DONE。")
                     else ->
@@ -1831,42 +1990,40 @@ class ListVisitTracker(
     private fun StringBuilder.appendReplyPrompt() {
         val maxPer = if (replyMaxPerNote > 0) replyMaxPerNote.toString() else "不限"
         val maxScreens = if (replyMaxScreens > 0) replyMaxScreens.toString() else "不限"
+        val mappingKeywords = replyMappings.map { it.keyword }.filter { it.isNotBlank() }.distinct()
         when (replyStage) {
             ReplyStage.OPEN_COMMENTS ->
-                append("\n- 【回复目标客户评论阶段·打开评论区】：主评论已发送成功！请点击当前笔记详情页底部右侧的评论气泡图标（带评论数的图标）打开评论区；不要点左上角 `<` 返回列表，也不要再点底部「说点什么…」发第二条主评论。")
+                append("\n- 【回复一级评论阶段·打开评论区】：主评论已发送成功！请点击当前笔记详情页底部右侧的评论气泡图标（带评论数的图标）打开评论区；不要点左上角 `<` 返回列表，也不要再点底部「说点什么…」发第二条主评论。")
             ReplyStage.BROWSING -> {
-                append("\n- 【回复目标客户评论阶段·浏览评论区】：当前已回复 ").append(repliesThisNote)
+                append("\n- 【回复一级评论阶段·浏览评论区】：当前已回复 ").append(repliesThisNote)
                     .append("/").append(maxPer).append(" 条，已浏览 ").append(replyScreensViewed)
                     .append("/").append(maxScreens).append(" 屏。")
-                append("\n- 判定规则：只处理顶层评论，不处理楼中楼；评论正文命中任一包含词 [")
-                    .append(replyInclude.joinToString(" / "))
-                    .append("] 且未命中排除词 [")
-                    .append(replyExclude.ifEmpty { listOf("无") }.joinToString(" / "))
-                    .append("]；跳过带「作者」标识、纯表情/@、本轮已回复过的评论。")
+                append("\n- 关键字匹配规则：只处理一级评论，不处理楼中楼；一级评论正文命中以下任一映射关键字时随机选用该关键字对应的一条回复内容：[")
+                    .append(mappingKeywords.joinToString(" / "))
+                    .append("]；未命中任何映射关键字则跳过；跳过带「作者」标识、纯表情/@、本轮已回复过、自己发布的主评论。")
                 val target = currentTargetComment
                 if (target != null) {
-                    append("\n- 【当前屏幕命中目标客户评论】：「").append(target)
+                    val hit = bestReplyMapping(target)?.keyword.orEmpty()
+                    append("\n- 【当前屏幕命中关键字「").append(hit).append("」的一级评论】：「").append(target)
                         .append("」。请点击这条评论的回复入口（评论下方/右侧的「回复」按钮或回复图标，**不要点头像/昵称**），打开回复输入框。")
                 } else {
-                    append("\n- 【当前屏幕未发现目标客户评论】：请稍候或向上轻滑评论区继续浏览；不要离开当前笔记，不要发主评论。")
+                    append("\n- 【当前屏幕未发现命中关键字的一级评论】：请稍候或向上轻滑评论区继续浏览；不要离开当前笔记，不要发主评论。")
                 }
             }
             ReplyStage.COMPOSING -> {
                 if (!replyTyped) {
-                    append("\n- 【回复输入框已打开】目标客户评论：「").append(currentTargetComment.orEmpty()).append("」。")
-                    if (replyMode == "ai") {
-                        append("请结合这条评论与当前笔记内容，按回复提示词「").append(replyAiPrompt)
-                            .append("」生成 1 条简短自然的回复并 TYPE 输入，然后点击红色「发送」按钮。")
-                    } else {
-                        append("请立即输入 1 条固定回复话术（系统会自动输入），随后点击红色「发送」按钮。")
-                    }
+                    val target = currentTargetComment.orEmpty()
+                    val hit = bestReplyMapping(target)?.keyword.orEmpty()
+                    append("\n- 【回复输入框已打开】一级评论：「").append(target).append("」。")
+                    append("请立即输入 1 条关键字匹配回复内容（评论命中关键字「").append(hit)
+                        .append("」，系统会从该关键字的回复内容中随机选用一条自动输入），随后点击红色「发送」按钮。")
                 } else {
                     append("\n- 【回复已输入，待发送】：「").append(currentReplyText)
                         .append("」。请在当前截图中定位并立即点击右侧红色「发送」按钮发送这条回复；发送后继续浏览评论区。")
                 }
             }
             ReplyStage.FINISHING ->
-                append("\n- 【回复目标客户评论阶段已结束】：本篇已回复 ").append(repliesThisNote)
+                append("\n- 【回复一级评论阶段已结束】：本篇已回复 ").append(repliesThisNote)
                     .append(" 条，已浏览 ").append(replyScreensViewed).append(" 屏（").append(replyEndReason)
                     .append("）。请先收起评论区回到笔记详情（点击空白处或返回），再点击左上角 `<` 返回搜索结果列表；不要再次回复或发主评论。")
             ReplyStage.NONE -> Unit
@@ -1931,7 +2088,7 @@ class ListVisitTracker(
         /** Step hint for tapping a wrongly picked (video) thumbnail again to unselect it. */
         const val ALBUM_UNDO_PICK_HINT = "取消选中的视频缩略图"
         /** Step hint for the loop's own gentle swipe inside the comment section during reply browsing. */
-        const val REPLY_SWIPE_HINT = "SWIPE_UP 轻滑评论区查找目标客户评论"
+        const val REPLY_SWIPE_HINT = "SWIPE_UP 轻滑评论区查找命中关键字的一级评论"
         private val COMMENT_UI_EXACT_LABELS = setOf(
             "回复", "发送", "作者", "赞", "评论", "分享", "收藏", "关注", "已关注", "喜欢", "置顶", "send", "reply",
         )
@@ -1947,7 +2104,7 @@ class ListVisitTracker(
             "没有更多评论", "没有更多了", "到底了", "已显示全部评论", "已到底", "暂无评论", "暂无更多",
         )
         private val MENTION_REGEX = Regex("""@[\p{L}\p{N}_]+""")
-        private val REPLY_INPUT_REGEX = Regex("""回复\s*@""")
+        private val REPLY_INPUT_REGEX = Regex("""^\s*回复\s*@""")
         /** Top-level comment text starts near ~17% of width; nested replies are indented past ~22%. */
         private const val NESTED_COMMENT_LEFT_FRACTION = 0.21
         // First thumbnail cell of the album grid in 0..1000 screen units: left column, top row.
@@ -1990,7 +2147,7 @@ class ListVisitTracker(
         const val NEED_TYPE_PREFIX = "Not done: comment text not typed yet — "
         const val LIST_TOP_TAB_PREFIX = "Not done: list top tab bar — "
         const val NO_REOPEN_PREFIX = "Not done: already inside target app — "
-        const val REPLY_PENDING_PREFIX = "Not done: target-customer reply pending — "
+        const val REPLY_PENDING_PREFIX = "Not done: first-level comment reply pending — "
         const val REPLY_TYPED_PREFIX = "Not done: reply already typed — "
         const val REPLY_NEED_TYPE_PREFIX = "Not done: reply text not typed yet — "
 
@@ -2003,16 +2160,12 @@ class ListVisitTracker(
         private val ALBUM_POS_REGEX = Regex("""(?m)^-\s*(?:表情附加|Emoji Attachment)[：:].*(?:第\s*(\d+)\s*张|image\s*#(\d+))""")
         private val COMMENT_ITEM_REGEX = Regex("""^\s*\d+\.\s+(.+)$""")
         private val REPLY_ON_REGEX = Regex(
-            """(?m)^-\s*(?:回复目标客户评论|Reply to Target Customers)[：:]\s*(开启|on|true)\s*$""",
+            """(?m)^-\s*(?:回复一级评论（关键字匹配）|回复目标客户评论|Reply to First-Level Comments|Reply to Target Customers)[：:]\s*(开启|on|true)\s*$""",
             RegexOption.IGNORE_CASE,
         )
-        private val REPLY_INCLUDE_REGEX = Regex("""(?m)^-\s*(?:目标客户包含词|Target Customer Includes)[：:]\s*\[(.*?)]""")
-        private val REPLY_EXCLUDE_REGEX = Regex("""(?m)^-\s*(?:目标客户排除词|Target Customer Excludes)[：:]\s*\[(.*?)]""")
-        private val REPLY_MODE_REGEX = Regex("""(?m)^-\s*(?:回复内容生成模式|Reply Mode)[：:]\s*(.+)$""")
-        private val REPLY_AI_PROMPT_REGEX = Regex("""(?m)^-\s*(?:回复 AI 提示词|AI Reply Prompt)[：:]\s*(.+)$""")
+        private val REPLY_MAP_HEADER = "关键字回复映射"
         private val REPLY_MAX_PER_NOTE_REGEX = Regex("""(?m)^-\s*(?:每篇最多回复条数|Max Replies per Note)[：:]\s*(\d+)""")
         private val REPLY_MAX_SCREENS_REGEX = Regex("""(?m)^-\s*(?:最多浏览评论屏数|Max Comment Screens)[：:]\s*(\d+)""")
-        private val BRACKET_SPLIT_REGEX = Regex("""\s*/\s*""")
 
         /** Infers a stable intent key when the caller did not supply one explicitly. */
         fun inferIntentKey(goal: String): String = when {
@@ -2094,22 +2247,17 @@ class ListVisitTracker(
                 }
             }
             val replyOn = REPLY_ON_REGEX.containsMatchIn(goal)
-            val replyPoolHeaderIdx = lines.indexOfFirst {
-                it.contains("回复话术池") || it.contains("Reply Pool", ignoreCase = true)
-            }
-            val replyPool = mutableListOf<String>()
-            if (replyOn && replyPoolHeaderIdx >= 0) {
-                for (i in (replyPoolHeaderIdx + 1) until lines.size) {
-                    val m = COMMENT_ITEM_REGEX.matchEntire(lines[i]) ?: break
-                    m.groupValues[1].trim().takeIf { it.isNotEmpty() }?.let { replyPool += it }
-                }
-            }
-            val replyModeRaw = if (replyOn) REPLY_MODE_REGEX.find(goal)?.groupValues?.get(1).orEmpty() else ""
-            val replyMode = if (replyModeRaw.contains("AI", ignoreCase = true)) "ai" else "fixed"
-            val replyAiPrompt = if (replyOn) {
-                REPLY_AI_PROMPT_REGEX.find(goal)?.groupValues?.get(1)?.trim().orEmpty()
+            val replyMappingHeaderIdx = if (replyOn) {
+                lines.indexOfFirst { it.contains(REPLY_MAP_HEADER) || it.contains("Keyword Reply Map", ignoreCase = true) }
             } else {
-                ""
+                -1
+            }
+            val replyMappings = mutableListOf<ReplyMapping>()
+            if (replyOn && replyMappingHeaderIdx >= 0) {
+                for (i in (replyMappingHeaderIdx + 1) until lines.size) {
+                    val m = COMMENT_ITEM_REGEX.matchEntire(lines[i]) ?: break
+                    parseReplyMappingLine(m.groupValues[1].trim())?.let { replyMappings += it }
+                }
             }
             val replyMaxPerNote = if (replyOn) {
                 REPLY_MAX_PER_NOTE_REGEX.find(goal)?.groupValues?.get(1)?.toIntOrNull() ?: 1
@@ -2136,21 +2284,19 @@ class ListVisitTracker(
                 coordIntentKey = coordIntentKey.ifBlank { inferIntentKey(goal) },
                 swipeShiftY = GENTLE_SWIPE_SHIFT_Y,
                 replyCustomers = replyOn,
-                replyInclude = if (replyOn) parseReplyWords(goal, REPLY_INCLUDE_REGEX) else emptyList(),
-                replyExclude = if (replyOn) parseReplyWords(goal, REPLY_EXCLUDE_REGEX) else emptyList(),
-                replyMode = replyMode,
-                replyPool = replyPool,
-                replyAiPrompt = replyAiPrompt,
+                replyMappings = replyMappings,
                 replyMaxPerNote = replyMaxPerNote,
                 replyMaxScreens = replyMaxScreens,
             )
         }
 
-        private fun parseReplyWords(goal: String, regex: Regex): List<String> =
-            regex.find(goal)?.groupValues?.get(1)
-                ?.split(BRACKET_SPLIT_REGEX)
-                ?.map { it.trim() }
-                ?.filter { it.isNotEmpty() && it != "无" }
-                ?: emptyList()
+        private fun parseReplyMappingLine(line: String): ReplyMapping? {
+            val idx = line.indexOfFirst { it == '｜' || it == '|' }
+            if (idx <= 0) return null
+            val keyword = line.substring(0, idx).trim()
+            val replies = line.substring(idx + 1).split(Regex("[,，]")).map { it.trim() }.filter { it.isNotEmpty() }
+            if (keyword.isEmpty() || replies.isEmpty()) return null
+            return ReplyMapping(keyword, replies)
+        }
     }
 }

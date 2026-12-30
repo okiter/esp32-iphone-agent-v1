@@ -45,14 +45,23 @@ class PresetTest {
         val replySwitch = xhs.params.first { it.key == "reply_customers" }
         assertEquals(ParamType.BOOL, replySwitch.type)
         assertEquals("false", replySwitch.defaultValue)
-        assertEquals("reply_customers", xhs.params.first { it.key == "reply_include" }.visibleWhenKey)
-        assertEquals("reply_customers", xhs.params.first { it.key == "reply_comments" }.visibleWhenKey)
-        assertEquals("reply_mode", xhs.params.first { it.key == "reply_comments" }.visibleWhenKey2)
-        assertEquals("fixed", xhs.params.first { it.key == "reply_comments" }.visibleWhenValue2)
-        assertEquals("reply_mode", parsed.params.first { it.key == "reply_ai_prompt" }.visibleWhenKey2)
-        assertEquals("ai", parsed.params.first { it.key == "reply_ai_prompt" }.visibleWhenValue2)
+        assertEquals("reply_customers", xhs.params.first { it.key == "reply_keyword_map" }.visibleWhenKey)
+        assertEquals("true", xhs.params.first { it.key == "reply_keyword_map" }.visibleWhenValue)
+        assertTrue(xhs.params.first { it.key == "reply_keyword_map" }.visibleWhenKey2 == null)
+        assertEquals("reply_customers", parsed.params.first { it.key == "reply_keyword_map" }.visibleWhenKey)
+        assertEquals(
+            emptyList<String>(),
+            xhs.params.map { it.key }.filter {
+                it in setOf("reply_include", "reply_exclude", "reply_mode", "reply_comments", "reply_ai_prompt")
+            },
+        )
         assertEquals(0, xhs.params.first { it.key == "reply_max_per_note" }.min)
         assertEquals(0, xhs.params.first { it.key == "reply_max_screens" }.min)
+        // UI renders params in registry order: reply block sits below 表情 and above 操作速度档位.
+        val groups = xhs.params.map { it.group }
+        assertTrue(groups.indexOf("emoji") < groups.indexOf("reply"))
+        assertTrue(groups.indexOf("reply") < groups.indexOf("pace"))
+        assertEquals("reply", parsed.params.first { it.key == "reply_customers" }.group)
     }
 
     @Test fun validateCatchesInvalidInputs() {
@@ -324,98 +333,82 @@ class PresetTest {
         // Off by default: reply fields stay hidden and do not fail validation.
         val offErrs = PresetRenderer.validate(
             xhs,
-            base + mapOf("reply_customers" to "false", "reply_include" to " , ; ", "reply_max_per_note" to "99"),
+            base + mapOf(
+                "reply_customers" to "false",
+                "reply_keyword_map" to "无效映射",
+                "reply_max_per_note" to "99",
+            ),
         )
-        assertFalse(offErrs.containsKey("reply_include"))
+        assertFalse(offErrs.containsKey("reply_keyword_map"))
         assertFalse(offErrs.containsKey("reply_max_per_note"))
 
-        // On: include keywords required, ranges 0..50, fixed/ai required fields per mode.
+        // On: keyword mapping required, ranges 0..50, malformed lines rejected.
         val onBase = base + mapOf(
             "reply_customers" to "true",
-            "reply_include" to " ,，;； ",
-            "reply_mode" to "fixed",
-            "reply_comments" to " ",
+            "reply_keyword_map" to " ",
             "reply_max_per_note" to "51",
             "reply_max_screens" to "0",
         )
         val errs = PresetRenderer.validate(xhs, onBase)
-        assertEquals(ValidationError.REQUIRED, errs["reply_include"])
-        assertEquals(ValidationError.EMPTY_LIST, errs["reply_comments"])
+        assertEquals(ValidationError.REQUIRED, errs["reply_keyword_map"])
         assertEquals(ValidationError.OUT_OF_RANGE, errs["reply_max_per_note"])
+        assertFalse(errs.containsKey("reply_max_screens"))
 
-        val aiErrs = PresetRenderer.validate(
+        val malformedErrs = PresetRenderer.validate(
             xhs,
             onBase + mapOf(
-                "reply_include" to "求链接",
-                "reply_mode" to "ai",
-                "reply_ai_prompt" to "",
-                "reply_comments" to "",
+                "reply_keyword_map" to "求链接没有分隔符\n只有关键字｜\n｜没有关键字",
                 "reply_max_per_note" to "0",
             ),
         )
-        assertEquals(ValidationError.REQUIRED, aiErrs["reply_ai_prompt"])
-        assertFalse(aiErrs.containsKey("reply_comments"))
-        assertFalse(aiErrs.containsKey("reply_max_per_note"))
+        assertEquals(ValidationError.INVALID_FORMAT, malformedErrs["reply_keyword_map"])
 
-        val fixed = PresetRenderer.render(
+        val missingRepliesErrs = PresetRenderer.validate(
+            xhs,
+            onBase + mapOf(
+                "reply_keyword_map" to "求链接｜有回复\n多少钱｜ ",
+                "reply_max_per_note" to "0",
+            ),
+        )
+        assertEquals(ValidationError.INVALID_FORMAT, missingRepliesErrs["reply_keyword_map"])
+
+        val rendered = PresetRenderer.render(
             xhs,
             base + mapOf(
                 "reply_customers" to "true",
-                "reply_include" to "求链接, 多少钱；求推荐",
-                "reply_exclude" to "广告,同行",
-                "reply_mode" to "fixed",
-                "reply_comments" to "回复一\n回复二",
+                "reply_keyword_map" to "求链接｜关键词回复A，关键词回复B\n多少钱|回复C,回复D",
                 "reply_max_per_note" to "0",
                 "reply_max_screens" to "5",
             ),
             zh = true,
         )
-        assertTrue(fixed.goal.contains("- 回复目标客户评论：开启"))
-        assertTrue(fixed.goal.contains("目标客户包含词：[求链接 / 多少钱 / 求推荐]"))
-        assertTrue(fixed.goal.contains("目标客户排除词：[广告 / 同行]"))
-        assertTrue(fixed.goal.contains("回复内容生成模式：多条固定回复随机/轮换"))
-        assertTrue(fixed.goal.contains("1. 回复一"))
-        assertTrue(fixed.goal.contains("每篇最多回复条数：0（0 表示不限）"))
-        assertTrue(fixed.goal.contains("最多浏览评论屏数：5（0 表示不限）"))
-        assertTrue(fixed.goal.contains("回复不计入目标评论条数"))
-        assertTrue(fixed.goal.contains("9. 回复目标客户评论"))
-        val tracker = ListVisitTracker.forPresetGoal(fixed.goal)
+        assertTrue(rendered.goal.contains("- 回复一级评论（关键字匹配）：开启"))
+        assertTrue(rendered.goal.contains("关键字回复映射"))
+        assertTrue(rendered.goal.contains("1. 求链接｜关键词回复A，关键词回复B"))
+        assertTrue(rendered.goal.contains("2. 多少钱｜回复C，回复D"))
+        assertFalse(rendered.goal.contains("目标客户包含词"))
+        assertFalse(rendered.goal.contains("回复话术池"))
+        assertTrue(rendered.goal.contains("每篇最多回复条数：0（0 表示不限）"))
+        assertTrue(rendered.goal.contains("最多浏览评论屏数：5（0 表示不限）"))
+        assertTrue(rendered.goal.contains("回复不计入目标评论条数"))
+        assertTrue(rendered.goal.contains("9. 回复一级评论"))
+        assertEquals(
+            listOf("求链接" to listOf("关键词回复A", "关键词回复B"), "多少钱" to listOf("回复C", "回复D")),
+            PresetRenderer.replyKeywordMap("求链接｜关键词回复A，关键词回复B\n多少钱|回复C,回复D"),
+        )
+        val tracker = ListVisitTracker.forPresetGoal(rendered.goal)
         assertTrue(tracker.replyCustomers)
-        assertEquals(listOf("求链接", "多少钱", "求推荐"), tracker.replyInclude)
-        assertEquals(listOf("广告", "同行"), tracker.replyExclude)
-        assertEquals("fixed", tracker.replyMode)
-        assertEquals(listOf("回复一", "回复二"), tracker.replyPool)
+        assertEquals(listOf("求链接", "多少钱"), tracker.replyMappings.map { it.keyword })
+        assertEquals(listOf("关键词回复A", "关键词回复B"), tracker.replyMappings[0].replies)
+        assertEquals(listOf("回复C", "回复D"), tracker.replyMappings[1].replies)
         assertEquals(0, tracker.replyMaxPerNote)
         assertEquals(5, tracker.replyMaxScreens)
-        assertTrue("enabled reply flow needs a larger step budget", fixed.maxSteps > 119)
-
-        val ai = PresetRenderer.render(
-            xhs,
-            base + mapOf(
-                "reply_customers" to "true",
-                "reply_include" to "多少钱",
-                "reply_mode" to "ai",
-                "reply_ai_prompt" to "礼貌回应并引导私信咨询",
-                "reply_max_per_note" to "2",
-                "reply_max_screens" to "3",
-            ),
-            zh = true,
-        )
-        assertTrue(ai.goal.contains("回复内容生成模式：AI根据评论生成"))
-        assertTrue(ai.goal.contains("回复 AI 提示词：礼貌回应并引导私信咨询"))
-        assertFalse(ai.goal.contains("回复话术池"))
-        val aiTracker = ListVisitTracker.forPresetGoal(ai.goal)
-        assertTrue(aiTracker.replyCustomers)
-        assertEquals("ai", aiTracker.replyMode)
-        assertEquals("礼貌回应并引导私信咨询", aiTracker.replyAiPrompt)
-        assertTrue(aiTracker.replyPool.isEmpty())
-        assertEquals(2, aiTracker.replyMaxPerNote)
-        assertEquals(3, aiTracker.replyMaxScreens)
+        assertTrue("enabled reply flow needs a larger step budget", rendered.maxSteps > 119)
 
         val off = PresetRenderer.render(xhs, base, zh = true)
-        assertTrue(off.goal.contains("- 回复目标客户评论：关闭"))
-        assertFalse(off.goal.contains("目标客户包含词"))
-        assertFalse(off.goal.contains("9. 回复目标客户评论"))
+        assertTrue(off.goal.contains("- 回复一级评论（关键字匹配）：关闭"))
+        assertFalse(off.goal.contains("关键字回复映射"))
+        assertFalse(off.goal.contains("9. 回复一级评论"))
         assertFalse(ListVisitTracker.forPresetGoal(off.goal).replyCustomers)
     }
 
@@ -430,18 +423,20 @@ class PresetTest {
         assertEquals("false", initial["reply_customers"])
         assertEquals("1", initial["reply_max_per_note"])
         assertEquals("3", initial["reply_max_screens"])
+        assertTrue(initial["reply_keyword_map"]!!.contains("求链接｜"))
 
         store.save(
             xhs.id,
             initial + ("keyword" to "手冲咖啡,挂耳咖啡") + ("comment_count" to "8") + ("topic_search" to "true") +
-                ("reply_customers" to "true") + ("reply_include" to "求链接,多少钱") + ("reply_max_per_note" to "0"),
+                ("reply_customers" to "true") + ("reply_keyword_map" to "咖啡｜休息一下，提提神") +
+                ("reply_max_per_note" to "0"),
         )
         val reloaded = store.load(xhs)
         assertEquals("手冲咖啡,挂耳咖啡", reloaded["keyword"])
         assertEquals("8", reloaded["comment_count"])
         assertEquals("true", reloaded["topic_search"])
         assertEquals("true", reloaded["reply_customers"])
-        assertEquals("求链接,多少钱", reloaded["reply_include"])
+        assertEquals("咖啡｜休息一下，提提神", reloaded["reply_keyword_map"])
         assertEquals("0", reloaded["reply_max_per_note"])
 
         val afterReset = store.reset(xhs)

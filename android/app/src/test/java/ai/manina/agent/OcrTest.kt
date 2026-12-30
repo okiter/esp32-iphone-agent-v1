@@ -426,10 +426,10 @@ class OcrTest {
             targetCount = 1,
             commentPool = listOf("主评论"),
             replyCustomers = true,
-            replyInclude = listOf("求链接", "多少钱"),
-            replyExclude = listOf("广告", "同行"),
-            replyMode = "fixed",
-            replyPool = listOf(replyText),
+            replyMappings = listOf(
+                ListVisitTracker.ReplyMapping("求链接", listOf(replyText)),
+                ListVisitTracker.ReplyMapping("多少钱", listOf("另一种回复")),
+            ),
             replyMaxPerNote = 1,
             replyMaxScreens = 3,
             scriptedFlow = true,
@@ -507,7 +507,7 @@ class OcrTest {
         assertEquals(listOf("用户A 求链接，多少钱"), tracker.repliedCommentTexts)
         assertEquals(ListVisitTracker.ReplyStage.FINISHING, tracker.replyStage)
         assertEquals(ListVisitTracker.Screen.LIST, tracker.screen)
-        assertTrue(state.steps.any { it.action == "tap" && it.text.contains("TAP 回复目标客户评论") })
-        assertTrue(state.steps.any { it.action == "type" && it.text == "TYPE 固定回复话术" })
+        assertTrue(state.steps.any { it.action == "tap" && it.text.contains("TAP 回复一级评论") })
+        assertTrue(state.steps.any { it.action == "type" && it.text == "TYPE 关键字匹配回复" })
     }
 }

@@ -17,12 +17,16 @@
     <string name="preset_err_range">请输入 %1$d 到 %2$d 之间的整数</string>
     <string name="preset_err_empty_list">请至少填写一条有效内容（支持 ; 分隔或换行）</string>
     <string name="preset_err_invalid_choice">请选择有效选项</string>
+    <string name="preset_err_invalid_format">格式不正确，每行应为：关键字｜回复内容1，回复内容2</string>
     <string name="preset_quick_title">选择业务意图</string>
     <string name="preset_quick_msg">请选择一个固定业务意图并填写参数后运行。</string>
     <string name="preset_reconfigure">重新配置并运行此意图</string>
     <string name="preset_target_app">目标应用：%1$s</string>
     <string name="preset_group_filter">笔记与账号过滤（可选）</string>
     <string name="preset_group_xhs_filter">小红书搜索筛选（可选）</string>
+    <string name="preset_group_reply">回复一级评论（关键字匹配）</string>
+    <string name="preset_reply_off">当前：未开启（点击展开可设置）</string>
+    <string name="preset_reply_on_summary">已开启 · 关键字：%1$s</string>
     <string name="preset_expand">展开</string>
     <string name="preset_collapse">收起</string>
     <string name="preset_xhs_filter_default">当前：默认（综合 · 全部不限）</string>
