@@ -2738,6 +2738,33 @@ class ListVisitTrackerTest {
         assertNull(tracker.targetComment)
     }
 
+    @Test fun replyIgnoresSuggestionHeaderAndKeepsBottomReachedAfterBounceSwipe() {
+        val tracker = ListVisitTracker(
+            targetCount = 1,
+            commentPool = listOf("主评论"),
+            replyCustomers = true,
+            replyMappings = listOf(ListVisitTracker.ReplyMapping("唱", listOf("非常好"))),
+            replyMaxPerNote = 0,
+            replyMaxScreens = 0,
+            scriptedFlow = true,
+        )
+        markMainCommentSent(tracker)
+        tracker.observeScreenLines(
+            listOf(
+                line("共 192 条评论", 20, 120, 150),
+                line("大家都在搜：薛之谦演唱会最强粉丝", 100, 360, 300),
+                line("4天前 江苏 回复", 100, 410, 180, 24),
+                line("到底了", 200, 900, 80, 24),
+            ),
+            540,
+            1170,
+        )
+        assertNull(tracker.targetComment)
+        // XHS overscroll keeps changing pixels at the bottom; the marker must keep the stop state.
+        tracker.onAction(Action("swipe", direction = "up"), changed = true, majorChange = true)
+        assertEquals("已到评论区底部或无可回复评论", tracker.replyStopReason())
+    }
+
     @Test fun replyMaxScreensStopsAtLimitAndZeroMeansUnlimitedUntilBottom() {
         val limited = ListVisitTracker(
             targetCount = 1,

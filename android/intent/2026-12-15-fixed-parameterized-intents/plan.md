@@ -305,3 +305,11 @@
   - 重跑 `9ebc157b`（最终构建，337 项单测全绿）：仅发送 1 条主评论后小红书弹出「社区评论互动功能限制中——账号存在安全风险」，第 11 步 `status=needs`（222.5 秒，`what Manina wants to tap isn't on the screen`）；截图显示账号审核详情：小红书号 6189200571 / 昵称重置为小红书6B34B29E，处置结果包含「账号注销后重新注册功能已被限制」「禁止发布评论、私信互动…」等，原因含「存在通过非平台工具引导他人交易…」，需人工处理账号安全/申诉。本轮 10 条目标测试因账号风控无法继续。
   - 验证：每次修复均运行 `android/tools/verify.sh --offline` 通过；最终 `VERIFY SUCCEEDED: tasks=assembleOssDebug testOssDebugUnitTest`（337 项单测全绿，0 failures/errors/skipped），最新 APK 已部署红米。
   - 清理：红米意图参数已恢复原备份（1045 字节），临时参数文件已删除，`ai.manina.agent.debug` 已停止；工作区改动（含本轮 `ListVisitTracker.kt`、`RunLoop.kt`、`ListVisitTrackerTest.kt` 与 `plan.md`）未提交。
+- **2027-01-02 使用「非常好」回复数据在红米复测（账号再次被限制，未完成 10 条）**：
+  - 测试数据：关键词 `薛之谦昆明演唱会` 话题搜索开、目标 10 条、搜索范围 `未看过`；主评论仍为 10 条轮换话术；13 个关键字映射全部回复 `非常好`；每篇最多回复条数、最多浏览屏数均为 0。
+  - 环境排查：红米蓝牙小板初次连接失败（`蓝牙连不上板子`），打开 App「开发板」面板确认已连接后恢复；XHS 新账号首次展示「筛选/排序功能在这里」引导气泡，第一次点击 `全部≡` 仅关闭气泡导致筛选未生效并引发状态错乱，手动打开一次筛选面板关闭后重跑正常。
+  - 修复 1：评论区吸顶的「大家都在搜：薛之谦演唱会…」推荐行含关键字「唱」，在滚到底部时被当成一级评论并回复。`COMMENT_UI_MARKERS` 增加 `大家都在搜`、`猜你想搜`、`相关搜索`、`搜索发现` 过滤。
+  - 修复 2：评论区到底时 XHS 反复上滑产生回弹，每帧像素变化导致 `replyBottomReached` 被 `changed=true` 重置，脚本在底部无限轻滑。修复：上滑后若当前屏幕仍含「到底了」等底部标记则保持 `replyBottomReached=true`。单测 `replyIgnoresSuggestionHeaderAndKeepsBottomReachedAfterBounceSwipe`。
+  - 验证：`android/tools/verify.sh --offline` 通过（`VERIFY SUCCEEDED: tasks=assembleOssDebug testOssDebugUnitTest`，338 项单测全绿，0 failures/errors/skipped）；部署红米。
+  - 测试结果：轨迹 `2347ea1b` 正确完成筛选（未看过）与前 4 篇主评论（`薛之谦昆明演唱会期待住了！`、`昆明场冲呀！`、`老薛昆明见！`、`昆明场一定要顺利！`），第 1 篇命中一级评论「像是某个唱歌比賽的评委」并回复 `非常好`；第 4 篇后小红书再次弹出「社区评论互动功能限制中——账号存在安全风险」（步骤 37–38，`status=needs`，517.9 秒，已完成 4/10），无法继续剩余 6 篇。另一次 `f40bb632` 曾完成更多「非常好」回复但在评论区底部触发吸顶推荐行误判与无限轻滑，已停止并纳入上述修复。
+  - 清理：红米意图参数已恢复原备份（1045 字节），临时文件已删除，应用已停止；本次新增修复未提交，工作区修改 `ListVisitTracker.kt`、`ListVisitTrackerTest.kt` 与 `plan.md`。

@@ -848,10 +848,14 @@ class ListVisitTracker(
         return t == "回复" || n == "回复" || n == "reply"
     }
 
-    private fun noteReplyBottom(lines: List<String>) {
-        if (lines.isEmpty()) return
+    private fun hasReplyBottomMarker(lines: List<String>): Boolean {
+        if (lines.isEmpty()) return false
         val joined = lines.joinToString(" ")
-        if (REPLY_BOTTOM_MARKERS.any { joined.contains(it) }) replyBottomReached = true
+        return REPLY_BOTTOM_MARKERS.any { joined.contains(it) }
+    }
+
+    private fun noteReplyBottom(lines: List<String>) {
+        if (hasReplyBottomMarker(lines)) replyBottomReached = true
     }
 
     private fun isReplySendTap(x: Int, y: Int, stepText: String, scriptSlot: String?): Boolean {
@@ -1305,7 +1309,9 @@ class ListVisitTracker(
                         if (a.direction == "up") {
                             if (changed) {
                                 replyScreensViewed += 1
-                                replyBottomReached = false
+                                // At the bottom XHS bounces on repeated swipes (pixels change every time);
+                                // keep the bottom state while the 「到底了」 marker is still on screen.
+                                if (!hasReplyBottomMarker(lastObservedLines)) replyBottomReached = false
                             } else {
                                 replyBottomReached = true
                             }
@@ -2095,6 +2101,7 @@ class ListVisitTracker(
         private val COMMENT_UI_MARKERS = listOf(
             "条评论", "说点什么", "留下你的评论", "爱评论的人", "按热度", "按时间", "暂无评论",
             "没有更多评论", "已显示全部评论", "不要再划", "回复 @", "回复@",
+            "大家都在搜", "猜你想搜", "相关搜索", "搜索发现",
         )
         private val COMMENT_SECTION_MARKERS = listOf(
             "条评论", "全部评论", "按热度", "按时间", "暂无评论", "留下你的评论",
